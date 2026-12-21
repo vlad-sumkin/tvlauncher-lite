@@ -866,7 +866,14 @@ mod tests {
         let Ok(Qc::Code { code, .. }) = rx.recv_timeout(Duration::from_secs(10)) else {
             panic!("no code")
         };
-        me.post(&format!("/QuickConnect/Authorize?code={code}")).unwrap();
+        request_within(
+            &me.server,
+            Some(""),
+            &format!("/QuickConnect/Authorize?code={code}"),
+            &me.auth(),
+            6,
+        )
+        .unwrap();
         let Ok(Qc::Done(cfg)) = rx.recv_timeout(Duration::from_secs(20)) else {
             panic!("not signed in")
         };

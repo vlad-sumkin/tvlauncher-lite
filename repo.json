@@ -9,24 +9,24 @@
     {
       "id": "io.github.vladsumkin.tvlauncher",
       "title": "TVLauncher Lite",
-      "iconUri": "https://github.com/vlad-sumkin/tvlauncher/releases/download/v0.8.1/largeIcon.png",
-      "manifestUrl": "https://github.com/vlad-sumkin/tvlauncher/releases/download/v0.8.1/io.github.vladsumkin.tvlauncher.manifest.json",
+      "iconUri": "https://github.com/vlad-sumkin/tvlauncher-lite/releases/download/v0.8.2/largeIcon.png",
+      "manifestUrl": "https://github.com/vlad-sumkin/tvlauncher-lite/releases/download/v0.8.2/io.github.vladsumkin.tvlauncher.manifest.json",
       "manifest": {
         "id": "io.github.vladsumkin.tvlauncher",
-        "version": "0.8.1",
+        "version": "0.8.2",
         "type": "web",
         "title": "TVLauncher Lite",
         "appDescription": "Лёгкий русскоязычный Android TV-лаунчер для LG webOS (Jellyfin, Bolli YouTube, Lampa Избранное).",
-        "iconUri": "https://github.com/vlad-sumkin/tvlauncher/releases/download/v0.8.1/largeIcon.png",
-        "sourceUrl": "https://github.com/vlad-sumkin/tvlauncher",
+        "iconUri": "https://github.com/vlad-sumkin/tvlauncher-lite/releases/download/v0.8.2/largeIcon.png",
+        "sourceUrl": "https://github.com/vlad-sumkin/tvlauncher-lite",
         "rootRequired": true,
-        "ipkUrl": "https://github.com/vlad-sumkin/tvlauncher/releases/download/v0.8.1/io.github.vladsumkin.tvlauncher_0.8.1_arm.ipk",
+        "ipkUrl": "https://github.com/vlad-sumkin/tvlauncher-lite/releases/download/v0.8.2/io.github.vladsumkin.tvlauncher_0.8.2_arm.ipk",
         "ipkHash": {
-          "sha256": "acbd03466ac02e45f5692621a7637b43ed2b89d1835445c48eec5e83bfa9b770"
+          "sha256": "34a44a39cf1a6a9c4cd8bba4109efd127f88bbe6503b86976a16545b56a9b55b"
         }
       },
       "shortDescription": "Лёгкий русскоязычный лаунчер (Jellyfin, YouTube, Lampa Избранное)",
-      "fullDescriptionUrl": "https://github.com/vlad-sumkin/tvlauncher#readme",
+      "fullDescriptionUrl": "https://github.com/vlad-sumkin/tvlauncher-lite#readme",
       "category": "System",
       "rootRequired": true
     }

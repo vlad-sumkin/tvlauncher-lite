@@ -8,24 +8,24 @@
   "packages": [
     {
       "id": "io.github.vladsumkin.tvlauncher",
-      "title": "TVLauncher",
-      "iconUri": "https://github.com/vlad-sumkin/tvlauncher/releases/download/v0.8.0/largeIcon.png",
-      "manifestUrl": "https://github.com/vlad-sumkin/tvlauncher/releases/download/v0.8.0/io.github.vladsumkin.tvlauncher.manifest.json",
+      "title": "TVLauncher Lite",
+      "iconUri": "https://github.com/vlad-sumkin/tvlauncher/releases/download/v0.8.1/largeIcon.png",
+      "manifestUrl": "https://github.com/vlad-sumkin/tvlauncher/releases/download/v0.8.1/io.github.vladsumkin.tvlauncher.manifest.json",
       "manifest": {
         "id": "io.github.vladsumkin.tvlauncher",
-        "version": "0.8.0",
+        "version": "0.8.1",
         "type": "web",
-        "title": "TVLauncher",
-        "appDescription": "Русскоязычный Android TV-лаунчер для LG webOS с поддержкой Bolli YouTube, Litefin и Lampa (CUB).",
-        "iconUri": "https://github.com/vlad-sumkin/tvlauncher/releases/download/v0.8.0/largeIcon.png",
+        "title": "TVLauncher Lite",
+        "appDescription": "Лёгкий русскоязычный Android TV-лаунчер для LG webOS (Jellyfin, Bolli YouTube, Lampa Избранное).",
+        "iconUri": "https://github.com/vlad-sumkin/tvlauncher/releases/download/v0.8.1/largeIcon.png",
         "sourceUrl": "https://github.com/vlad-sumkin/tvlauncher",
         "rootRequired": true,
-        "ipkUrl": "https://github.com/vlad-sumkin/tvlauncher/releases/download/v0.8.0/io.github.vladsumkin.tvlauncher_0.8.0_arm.ipk",
+        "ipkUrl": "https://github.com/vlad-sumkin/tvlauncher/releases/download/v0.8.1/io.github.vladsumkin.tvlauncher_0.8.1_arm.ipk",
         "ipkHash": {
-          "sha256": "05c7df2f189fc6e31b5737405ac9b83e50883980a554d27f7688c8876c395c81"
+          "sha256": "acbd03466ac02e45f5692621a7637b43ed2b89d1835445c48eec5e83bfa9b770"
         }
       },
-      "shortDescription": "Русскоязычный Android TV-лаунчер (YouTube, Litefin, Lampa)",
+      "shortDescription": "Лёгкий русскоязычный лаунчер (Jellyfin, YouTube, Lampa Избранное)",
       "fullDescriptionUrl": "https://github.com/vlad-sumkin/tvlauncher#readme",
       "category": "System",
       "rootRequired": true

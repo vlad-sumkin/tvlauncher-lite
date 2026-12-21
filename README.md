@@ -1,6 +1,6 @@
 # tvlauncher Lite
 
-Лёгкий русскоязычный Android TV-лаунчер для root-телевизоров LG webOS (самостоятельный проект на базе [Mokto/tvlauncher](https://github.com/Mokto/tvlauncher)).
+Лёгкий русскоязычный Android TV-лаунчер для root-телевизоров LG webOS (на базе [Mokto/tvlauncher](https://github.com/Mokto/tvlauncher)).
 
 ## Возможности Lite-версии
 - **Поддержка:** Jellyfin, YouTube и Lampa («Избранное» и «Тренды / Новинки»).

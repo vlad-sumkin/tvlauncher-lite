@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.9.0](https://github.com/vlad-sumkin/tvlauncher-lite/compare/v0.8.0...v0.9.0) (2026-12-21)
+
+
+### Features
+
+* TVLauncher Lite (Jellyfin, YouTube, Lampa Favorites) + deep-link and aspect fixes ([21f28eb](https://github.com/vlad-sumkin/tvlauncher-lite/commit/21f28ebb25eb8a6d37eece25811dedd09ecb8b99))
+
+
+### Bug Fixes
+
+* **ipk:** satisfy shellcheck SC2115 on cleanup rm ([385495d](https://github.com/vlad-sumkin/tvlauncher-lite/commit/385495de3182a7bc170b692d57f6601867b0924a))
+* resolve clippy lints and merge lampa tests ([c4cafec](https://github.com/vlad-sumkin/tvlauncher-lite/commit/c4cafecaf192f86d5d0e2b193b5d886cae1cb81a))
+
 ## [0.8.0](https://github.com/Mokto/tvlauncher/compare/v0.7.0...v0.8.0) (2026-12-14)
 
 

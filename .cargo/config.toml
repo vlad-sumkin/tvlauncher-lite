@@ -1,7 +1,12 @@
 # The precompiled std for this target emits the ARMv6 CP15 barrier, which is undefined on the C1's
-# Cortex-A53 and raises SIGILL. cortex-a9 (ARMv7-A) emits `dmb`; `make` also rebuilds std with
-# -Zbuild-std so the flags apply to it. NEON is off because some dependencies need unstable intrinsics for it.
+# Cortex-A53 and raises SIGILL. `make` rebuilds std with -Zbuild-std so these flags apply to it.
+# NEON is off because some dependencies need unstable intrinsics for it.
 # RUSTFLAGS in the environment replaces this list, so never set it for the ARM build.
 [target.arm-unknown-linux-gnueabi]
-# --export-dynamic-symbol=ioctl: the film player hooks LG's ES renderer writes (src/ff/lossless.rs).
-rustflags = ["-C", "target-cpu=cortex-a9", "-C", "target-feature=-neon", "-C", "link-arg=-Wl,--export-dynamic-symbol=ioctl"]
+rustflags = [
+    "-C", "target-cpu=cortex-a53",
+    "-C", "target-feature=-neon",
+    "-C", "link-arg=-Wl,--gc-sections",
+    "-C", "link-arg=-Wl,--as-needed",
+    "-C", "link-arg=-Wl,-O1",
+]

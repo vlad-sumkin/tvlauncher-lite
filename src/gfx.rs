@@ -41,7 +41,6 @@ pub fn ease(v: &mut f32, target: f32, dt: f32, k: f32) -> bool {
 /// Everything that draws: the renderer, the fonts and the generated shape textures.
 pub struct Gfx {
     pub root: String,
-    pub media_root: std::cell::RefCell<String>,
     pub ren: *mut Opaque,
     pub f_label: *mut Opaque,
     pub f_row: *mut Opaque,
@@ -56,7 +55,6 @@ pub struct Gfx {
     pub hgrad: Tex,
     pub vgrad: Tex,
     pub gear: Tex,
-    pub(crate) avatar_atlas: std::cell::OnceCell<Option<Tex>>,
     /// `icons::ALL` in order.
     icons: Vec<Tex>,
 }
@@ -75,14 +73,12 @@ impl Gfx {
             f_menu: font(semibold, 34),
             f_small: font(regular, 26),
             root: root.to_string(),
-            media_root: std::cell::RefCell::new(root.to_string()),
             ren,
             circle: gen(ren, 2 * RAD, 2 * RAD, f_circle),
             soft: gen(ren, 2 * RAD, 2 * RAD, f_soft),
             hgrad: gen(ren, 256, 1, f_hgrad),
             vgrad: gen(ren, 1, 256, f_vgrad),
             gear: gen(ren, 128, 128, f_gear),
-            avatar_atlas: std::cell::OnceCell::new(),
             icons: crate::icons::ALL
                 .iter()
                 .map(|i| {
@@ -108,12 +104,28 @@ impl Gfx {
     }
 
     pub fn rp(&self, p: &str) -> String {
-        if let Some(file) = p.strip_prefix(crate::data::DIR).and_then(|p| p.strip_prefix("/cache/")) {
-            if !file.starts_with("yt-") && !file.starts_with("iptv-") {
-                return format!("{}{p}", self.media_root.borrow());
-            }
-        }
         format!("{}{p}", self.root)
+    }
+
+    pub fn settings_backdrop(&self) {
+        self.fill(
+            rgb(35, 32, 30),
+            1.0,
+            FRect {
+                x: 0.0,
+                y: 0.0,
+                w: W,
+                h: H,
+            },
+        );
+        for (color, x, y, w, h) in [
+            (rgb(84, 83, 89), -1160.0, -160.0, 3340.0, 2220.0),
+            (rgb(103, 70, 44), 275.0, 195.0, 2690.0, 1890.0),
+            (rgb(101, 92, 75), -1110.0, -1020.0, 2300.0, 1920.0),
+        ] {
+            self.tint(&self.soft, color, 0.85);
+            self.copy(&self.soft, None, FRect { x, y, w, h });
+        }
     }
 
     pub fn tint(&self, t: &Tex, c: Color, a: f32) {
@@ -209,16 +221,11 @@ impl Gfx {
         Tex::new(self.ren, &Surf(su))
     }
 
-    /// Loads the card picture: an icon as it is, a still cropped to the card's shape with rounded corners.
-    fn load_icon(&self, it: &mut Item) -> Option<Tex> {
+    /// Loads the card picture: an icon as it is, a cover picture always cropped to the card's aspect ratio.
+    fn load_icon(&self, it: &mut Item, portrait: bool) -> Option<Tex> {
         let s = it.icons.iter().find_map(|p| Surf::load(&self.rp(p)))?;
         if it.cover {
-            // A poster stays upright; anything else becomes a 16:9 still.
-            let (w, h, r) = if s.size().1 > s.size().0 {
-                (300, 450, 22)
-            } else {
-                (640, 360, 28)
-            };
+            let (w, h, r) = if portrait { (300, 450, 22) } else { (640, 360, 28) };
             cover(&s, w, h, r).and_then(|c| Tex::new(self.ren, &c))
         } else {
             if it.kind == Kind::App {
@@ -262,7 +269,7 @@ impl Gfx {
         self.rounded(x0, y0, w, h, 14.0, it.color, a);
         if !it.icon_tried {
             it.icon_tried = true;
-            it.icon = self.load_icon(it);
+            it.icon = self.load_icon(it, ch > cw);
         }
         if let Some(icon) = &it.icon {
             let (iw, ih) = it
@@ -457,20 +464,24 @@ pub fn visible(src: &Surf) -> Option<Surf> {
     px.iter().any(|p| p >> 24 > 16).then_some(s)
 }
 
-/// `src` scaled to fill `w` x `h` (cropped in the middle), with corners of radius `r` made transparent.
-pub fn cover(src: &Surf, w: i32, h: i32, r: i32) -> Option<Surf> {
-    let (sw, sh) = src.size();
-    let (cw, ch) = if sw * h > sh * w {
-        (sh * w / h, sh)
+/// Returns a centered aspect-fill source crop rectangle matching `(tw, th)`.
+pub fn cover_src((sw, sh): (i32, i32), tw: i32, th: i32) -> Rect {
+    let (cw, ch) = if i64::from(sw) * i64::from(th) > i64::from(sh) * i64::from(tw) {
+        (sh * tw / th, sh)
     } else {
-        (sw, sw * h / w)
+        (sw, sw * th / tw)
     };
-    let crop = Rect {
+    Rect {
         x: (sw - cw) / 2,
         y: (sh - ch) / 2,
         w: cw,
         h: ch,
-    };
+    }
+}
+
+/// `src` scaled to fill `w` x `h` (cropped in the middle), with corners of radius `r` made transparent.
+pub fn cover(src: &Surf, w: i32, h: i32, r: i32) -> Option<Surf> {
+    let crop = cover_src(src.size(), w, h);
     let dst = Surf(unsafe { SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, PIXELFORMAT_ARGB8888) });
     if dst.0.is_null() || unsafe { SDL_UpperBlitScaled(src.0, &crop, dst.0, std::ptr::null_mut()) } != 0 {
         return None;
@@ -519,7 +530,17 @@ fn f_vgrad(_: f32, y: f32, _: f32, h: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::episode_tag;
+    use super::{cover_src, episode_tag};
+
+    #[test]
+    fn cover_crop_preserves_aspect_ratio() {
+        let r = cover_src((780, 1170), 640, 360);
+        assert_eq!((r.x, r.w, r.h), (0, 780, 438));
+        assert!(r.y > 300);
+        let r = cover_src((1920, 800), 1920, 1080);
+        assert_eq!((r.y, r.h), (0, 800));
+        assert!(r.x > 200);
+    }
 
     #[test]
     fn episode_tag_only_for_episodes() {

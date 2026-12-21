@@ -19,7 +19,7 @@ fi
 
 rm -rf "$STAGE"
 APP_DIR="${STAGE}/app"
-mkdir -p "${APP_DIR}/payload/lib" "${APP_DIR}/payload/hbr"
+mkdir -p "${APP_DIR}/payload"
 
 cat > "${APP_DIR}/appinfo.json" <<EOF
 {
@@ -28,13 +28,13 @@ cat > "${APP_DIR}/appinfo.json" <<EOF
   "vendor": "vlad-sumkin",
   "type": "web",
   "main": "index.html",
-  "title": "TVLauncher",
+  "title": "TVLauncher Lite",
   "icon": "icon.png",
   "largeIcon": "largeIcon.png",
   "iconColor": "#0c111c",
   "bgColor": "#0c111c",
   "resolution": "1920x1080",
-  "appDescription": "Русскоязычный Android TV-лаунчер для LG webOS с поддержкой Bolli YouTube, Litefin и Lampa (CUB)."
+  "appDescription": "Лёгкий русскоязычный Android TV-лаунчер для LG webOS (Jellyfin, Bolli YouTube, Lampa Избранное)."
 }
 EOF
 
@@ -43,8 +43,6 @@ chmod 755 "${APP_DIR}/sync-to-system.sh"
 
 cp "${PAYLOAD_SRC}/tvlauncher" "${PAYLOAD_SRC}/takeover.sh" "${PAYLOAD_SRC}/boot.sh" "${PAYLOAD_SRC}/debloat.sh" "${APP_DIR}/payload/"
 chmod 755 "${APP_DIR}/payload/tvlauncher" "${APP_DIR}/payload/"*.sh
-cp -f "${PAYLOAD_SRC}/lib/"* "${APP_DIR}/payload/lib/"
-cp -f "${PAYLOAD_SRC}/hbr/"* "${APP_DIR}/payload/hbr/"
 printf '%s\n' "$VERSION" > "${APP_DIR}/payload/VERSION"
 
 python3 - "$VERSION" "$APP_ID" "$APP_DIR" "$IPK_PATH" <<'PY'
@@ -125,7 +123,7 @@ control_txt = (
     "Architecture: arm\n"
     f"Installed-Size: {total_bytes}\n"
     "Maintainer: vlad-sumkin\n"
-    "Description: Russian Android TV-style Home launcher for rooted LG webOS TVs (Bolli YouTube, Litefin, Lampa/CUB).\n"
+    "Description: Lightweight Russian Android TV-style Home launcher for rooted LG webOS TVs (Jellyfin, Bolli YouTube, Lampa/CUB).\n"
     "webOS-Package-Format-Version: 2\n"
     "webOS-Packager-Version: 1.0.0\n"
 ).encode("utf-8")
@@ -173,8 +171,8 @@ cat > "$MANIFEST_PATH" <<EOF
   "id": "${APP_ID}",
   "version": "${VERSION}",
   "type": "web",
-  "title": "TVLauncher",
-  "appDescription": "Русскоязычный Android TV-лаунчер для LG webOS с поддержкой Bolli YouTube, Litefin и Lampa (CUB).",
+  "title": "TVLauncher Lite",
+  "appDescription": "Лёгкий русскоязычный Android TV-лаунчер для LG webOS (Jellyfin, Bolli YouTube, Lampa Избранное).",
   "iconUri": "${BASE_URL}/largeIcon.png",
   "sourceUrl": "https://github.com/${REPO}",
   "rootRequired": true,
@@ -196,11 +194,11 @@ repo_index = {
     "packages": [
         {
             "id": app_id,
-            "title": "TVLauncher",
+            "title": "TVLauncher Lite",
             "iconUri": f"{base}/largeIcon.png",
             "manifestUrl": f"{base}/{app_id}.manifest.json",
             "manifest": manifest,
-            "shortDescription": "Русскоязычный Android TV-лаунчер (YouTube, Litefin, Lampa)",
+            "shortDescription": "Лёгкий русскоязычный лаунчер (Jellyfin, YouTube, Lampa Избранное)",
             "fullDescriptionUrl": f"https://github.com/{repo}#readme",
             "category": "System",
             "rootRequired": True,

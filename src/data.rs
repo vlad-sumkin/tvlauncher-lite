@@ -147,35 +147,6 @@ pub fn apply_debloat(root: &str) {
     }
 }
 
-/// `hbr/hbr.sh status`: whether the receiver link's kernel module is installed and active.
-pub fn hbr_status() -> String {
-    crate::ff::lossless::hbr_status(DIR)
-}
-
-/// Runs `hbr/hbr.sh <action>` (`install` or `remove`) off the main thread; the one result line comes back on the channel,
-/// and `wake` makes the launcher look.
-pub fn hbr_run(action: &'static str, wake: u32) -> std::sync::mpsc::Receiver<String> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let out = Command::new("/bin/sh")
-            .arg(format!("{DIR}/hbr/hbr.sh"))
-            .arg(action)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output();
-        let line = out.map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .last()
-                .unwrap_or("")
-                .to_string()
-        });
-        let _ = tx.send(line.unwrap_or_else(|_| "hbr: REFUSED: could not run".into()));
-        unsafe { crate::sdl::SDL_PushEvent(&mut crate::sdl::Event::new(wake)) };
-    });
-    rx
-}
-
 const BOOT_HOOK: &str = "/var/lib/webosbrew/init.d/20-tvlauncher-home";
 
 /// Whether the TV starts this launcher as Home at boot (`takeover.sh boot`).
@@ -301,22 +272,30 @@ impl Luna {
         let close = it.restart.then(|| json!({ "id": it.id }).to_string());
         let req = req.to_string();
         std::thread::spawn(move || {
-            let call = |method: &str, body: &str| {
-                drop(
-                    Command::new("/usr/bin/luna-send")
-                        .args(["-n", "1", "-w", "5000"])
-                        .arg(format!("luna://com.webos.applicationManager/{method}"))
-                        .arg(body)
-                        .stdin(Stdio::null())
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .status(),
-                )
+            let call = |method: &str, body: &str| match Command::new("/usr/bin/luna-send")
+                .args(["-n", "1", "-w", "5000"])
+                .arg(format!("luna://com.webos.applicationManager/{method}"))
+                .arg(body)
+                .stdin(Stdio::null())
+                .output()
+            {
+                Ok(out) => {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    if !out.status.success() || stdout.contains("\"returnValue\":false") {
+                        crate::sdl::log(&format!(
+                            "launch {method} failed ({}): {} {}",
+                            out.status,
+                            stdout.trim(),
+                            stderr.trim()
+                        ));
+                    }
+                }
+                Err(e) => crate::sdl::log(&format!("launch {method} spawn error: {e}")),
             };
             if let Some(body) = close {
                 call("closeByAppId", &body);
-                // PlxNative measured 600 ms as enough for the close to finish.
-                std::thread::sleep(std::time::Duration::from_millis(600));
+                std::thread::sleep(std::time::Duration::from_millis(700));
             }
             call("launch", &req);
         });
@@ -459,7 +438,7 @@ fn inputs_from_bytes(out: &[u8]) -> Vec<Item> {
         .collect()
 }
 
-/// The user's choices about the Apps row, kept in `<DIR>/state.json`.
+/// The user's choices, kept in `<DIR>/state.json`.
 #[derive(Default)]
 pub struct Prefs {
     path: String,
@@ -468,69 +447,26 @@ pub struct Prefs {
     pub order: Vec<String>,
     /// Apps pinned to the Pinned apps row, in the order of that row.
     pub pinned: Vec<String>,
-    /// Keys (`jf:<id>`, `plex:<server>:<key>`) removed from the Continue watching rows, newest last.
+    /// Keys (`jf:<id>`, `lampa:<method>:<id>`) removed from the Continue watching rows, newest last.
     pub dismissed: Vec<String>,
     pub snoozed: BTreeMap<String, u64>,
     /// The Jellyfin server signed in to last, offered again the next time.
     pub jf_server: Option<String>,
     /// The app that opens a Jellyfin item.
     pub jf_app: Option<String>,
-    pub plex_app: Option<String>,
     pub yt_app: Option<String>,
     pub lampa_app: Option<String>,
     /// Groups of LG's ads and telemetry kept off while this is Home (see `debloat.sh`).
     pub debloat: Vec<String>,
-    /// Channels in the TV tab's Favourites, by `iptv::Channel::key`.
-    pub tv_favs: Vec<String>,
-    /// The tabs after Home in the user's order ("tv" or a library's id), and the ones hidden.
+    /// The tabs in the user's order ("" for Home, or a library's id), and the ones hidden.
     pub tabs: Vec<String>,
     pub tabs_off: Vec<String>,
     /// Names the user gave tabs, by the same keys.
     pub tab_names: BTreeMap<String, String>,
-    /// The Continue watching rows turned off: "jellyfin", "plex", "lampa".
+    /// The Continue watching rows turned off: "jellyfin", "lampa".
     pub rows_off: Vec<String>,
-    /// Jellyfin titles play in the launcher's own player rather than the Jellyfin app.
-    pub jf_player: bool,
-    /// DTS, DTS-HD and TrueHD go to an AV receiver unconverted (`ff::lossless`).
-    pub lossless: bool,
-    /// "auto", "off" (the server always converts) or "force" (never), and the most the server's conversion may send in
-    /// megabits per second (0 for no limit).
-    pub direct: String,
-    pub max_mbps: u32,
-    /// The language films start in ("" for the server's choice, else a code of `lang::LANGS`), how subtitles start
-    /// ("default", "off", "on", "forced" or "smart") and their language ("" for the audio language).
-    pub audio_lang: String,
-    pub sub_mode: String,
-    pub sub_lang: String,
     /// How the library tabs are sorted: "name" or "added".
     pub lib_sort: String,
-    pub lib_lang: String,
-    /// What follows an episode: "countdown" (a card when the credits begin), "credits" (after them) or "off".
-    pub next_ep: String,
-    /// The film player's Options, which it saves itself (see [`Prefs::save_look`]).
-    pub look: Look,
-}
-
-/// The film player's subtitle look and skip step: indexes into the player's lists of choices.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Look {
-    pub sub_size: usize,
-    pub sub_pos: usize,
-    pub sub_bg: bool,
-    pub sub_color: usize,
-    pub skip: usize,
-}
-
-impl Default for Look {
-    fn default() -> Look {
-        Look {
-            sub_size: 1,
-            sub_pos: 0,
-            sub_bg: true,
-            sub_color: 0,
-            skip: 1,
-        }
-    }
 }
 
 /// The groups `debloat.sh` knows, with what each stops.
@@ -572,58 +508,16 @@ impl Prefs {
             snoozed: serde_json::from_value(v["snoozed"].clone()).unwrap_or_default(),
             jf_server: v["jfServer"].as_str().map(String::from),
             jf_app: v["jfApp"].as_str().map(String::from),
-            plex_app: v["plexApp"].as_str().map(String::from),
             yt_app: v["ytApp"].as_str().map(String::from),
             lampa_app: v["lampaApp"].as_str().map(String::from),
             debloat: list("debloat"),
-            tv_favs: list("tvFavs"),
             tabs: list("tabs"),
             tabs_off: list("tabsOff"),
             rows_off: list("rowsOff"),
-            jf_player: v["jfPlayer"].as_bool().unwrap_or(true),
-            lossless: v["lossless"].as_bool().unwrap_or(false),
-            direct: v["direct"].as_str().unwrap_or("auto").into(),
-            max_mbps: v["maxMbps"].as_u64().unwrap_or(0) as u32,
-            audio_lang: v["audioLang"].as_str().unwrap_or_default().into(),
-            sub_mode: v["subMode"].as_str().unwrap_or("default").into(),
-            sub_lang: v["subLang"].as_str().unwrap_or_default().into(),
             tab_names: serde_json::from_value(v["tabNames"].clone()).unwrap_or_default(),
             lib_sort: v["libSort"].as_str().unwrap_or("name").into(),
-            lib_lang: v["libLang"].as_str().unwrap_or_default().into(),
-            next_ep: v["nextEp"].as_str().unwrap_or("countdown").into(),
-            look: {
-                let d = Look::default();
-                let n = |k: &str, d: usize| v[k].as_u64().map_or(d, |n| n as usize);
-                Look {
-                    sub_size: n("subSize", d.sub_size),
-                    sub_pos: n("subPos", d.sub_pos),
-                    sub_bg: v["subBg"].as_bool().unwrap_or(d.sub_bg),
-                    sub_color: n("subColor", d.sub_color),
-                    skip: n("skipBy", d.skip),
-                }
-            },
             path,
         }
-    }
-
-    /// The player process saves its Options over what is on disk now, so it keeps the launcher's other settings; the
-    /// launcher reads them back when the player ends.
-    pub fn save_look(root: &str, look: Look) {
-        let mut p = Prefs::load(root);
-        p.look = look;
-        p.save();
-    }
-
-    pub fn init_profile(root: &str, profile_root: &str) -> std::io::Result<()> {
-        let device = Self::load(root);
-        std::fs::create_dir_all(format!("{profile_root}{DIR}"))?;
-        Self {
-            direct: device.direct,
-            max_mbps: device.max_mbps,
-            lossless: device.lossless,
-            ..Self::load(profile_root)
-        }
-        .write()
     }
 
     pub fn save(&self) {
@@ -633,9 +527,24 @@ impl Prefs {
     }
 
     fn write(&self) -> std::io::Result<()> {
-        let body =
-            json!({ "hidden": self.hidden, "order": self.order, "pinned": self.pinned, "dismissed": self.dismissed, "snoozed": self.snoozed, "jfServer": self.jf_server, "jfApp": self.jf_app, "plexApp": self.plex_app, "ytApp": self.yt_app, "lampaApp": self.lampa_app, "debloat": self.debloat, "tvFavs": self.tv_favs, "tabs": self.tabs, "tabsOff": self.tabs_off, "tabNames": self.tab_names, "rowsOff": self.rows_off, "jfPlayer": self.jf_player, "lossless": self.lossless, "direct": self.direct, "maxMbps": self.max_mbps, "audioLang": self.audio_lang, "subMode": self.sub_mode, "subLang": self.sub_lang, "libSort": self.lib_sort, "libLang": self.lib_lang, "nextEp": self.next_ep, "subSize": self.look.sub_size, "subPos": self.look.sub_pos, "subBg": self.look.sub_bg, "subColor": self.look.sub_color, "skipBy": self.look.skip })
-                .to_string();
+        let body = json!({
+            "hidden": self.hidden,
+            "order": self.order,
+            "pinned": self.pinned,
+            "dismissed": self.dismissed,
+            "snoozed": self.snoozed,
+            "jfServer": self.jf_server,
+            "jfApp": self.jf_app,
+            "ytApp": self.yt_app,
+            "lampaApp": self.lampa_app,
+            "debloat": self.debloat,
+            "tabs": self.tabs,
+            "tabsOff": self.tabs_off,
+            "tabNames": self.tab_names,
+            "rowsOff": self.rows_off,
+            "libSort": self.lib_sort,
+        })
+        .to_string();
         let tmp = format!("{}.tmp", self.path);
         std::fs::write(&tmp, body).and_then(|()| std::fs::rename(&tmp, &self.path))
     }
@@ -653,7 +562,7 @@ mod tests {
         let mut prefs = Prefs::load(root);
         prefs.dismissed.push("jf:removed".into());
         prefs.snoozed.insert("jf:movie".into(), 20);
-        prefs.snoozed.insert("plex:server:5".into(), 30);
+        prefs.snoozed.insert("lampa:movie:5".into(), 30);
         prefs.write().unwrap();
 
         let mut prefs = Prefs::load(root);
@@ -661,11 +570,10 @@ mod tests {
         assert!(prefs.watching_hidden("jf:movie", 19));
         assert_eq!(prefs.expire_snoozes(20), Some(30));
         assert!(!prefs.watching_hidden("jf:movie", 20));
-        assert!(prefs.watching_hidden("plex:server:5", 20));
+        assert!(prefs.watching_hidden("lampa:movie:5", 20));
         assert_eq!(prefs.expire_snoozes(30), None);
-        assert!(!prefs.watching_hidden("plex:server:5", 30));
+        assert!(!prefs.watching_hidden("lampa:movie:5", 30));
         assert!(prefs.watching_hidden("jf:removed", 30));
-        assert!(!Prefs::load(&crate::profiles::data_root(root, 1)).watching_hidden("jf:movie", 19));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

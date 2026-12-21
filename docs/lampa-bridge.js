@@ -3,9 +3,17 @@
     window.__tvlauncherLampaBridge = true;
 
     var lastKey = '';
+    var lastTs = 0;
 
     function readLaunchParams(detail) {
-        if (detail && typeof detail === 'object') return detail;
+        if (typeof detail === 'string' && detail.trim()) {
+            try {
+                var parsed = JSON.parse(detail);
+                if (parsed && typeof parsed === 'object') return parsed;
+            } catch (e) {}
+        } else if (detail && typeof detail === 'object') {
+            return detail;
+        }
         try {
             var raw = window.PalmSystem && window.PalmSystem.launchParams;
             if (!raw) return null;
@@ -19,12 +27,19 @@
         if (!card || !card.id || !window.Lampa || !Lampa.Activity) return;
         var method = card.method || (card.name || card.first_air_date ? 'tv' : 'movie');
         var source = card.source || 'tmdb';
-        var key = method + ':' + card.id + ':' + Date.now();
-        if (lastKey && lastKey.indexOf(method + ':' + card.id + ':') === 0) {
-            var prevTs = Number(lastKey.split(':')[2] || 0);
-            if (Date.now() - prevTs < 1500) return;
-        }
+        var key = method + ':' + card.id;
+        var now = Date.now();
+        if (lastKey === key && now - lastTs < 1500) return;
         lastKey = key;
+        lastTs = now;
+        try {
+            if (window.Lampa.Modal && typeof Lampa.Modal.close === 'function') Lampa.Modal.close();
+        } catch (e) {}
+        try {
+            if (window.Lampa.Player && typeof Lampa.Player.opened === 'function' && Lampa.Player.opened()) {
+                Lampa.Player.close();
+            }
+        } catch (e) {}
         try {
             Lampa.Activity.push({
                 url: '',
@@ -32,7 +47,8 @@
                 id: card.id,
                 method: method,
                 card: card,
-                source: source
+                source: source,
+                title: card.title || card.name || ''
             });
         } catch (e) {
             console.warn('[tvlauncher-bridge] Activity.push failed:', e);
@@ -42,33 +58,33 @@
     function handleParams(params) {
         if (!params || !params.lampaCard) return;
         var card = params.lampaCard;
-        if (window.Lampa && Lampa.Activity && window.Lampa.Listener) {
-            var tried = false;
-            var fire = function () {
-                if (tried) return;
-                tried = true;
-                setTimeout(function () { openCard(card); }, 120);
-            };
-            if (document.querySelector('.head, .activity--active')) {
-                fire();
-            } else {
-                Lampa.Listener.follow('app', function (ev) {
-                    if (ev.type === 'ready') fire();
-                });
-                setTimeout(fire, 4000);
-            }
-        } else {
-            var retries = 0;
-            var timer = setInterval(function () {
-                retries += 1;
-                if (window.Lampa && Lampa.Activity) {
-                    clearInterval(timer);
-                    openCard(card);
-                } else if (retries > 40) {
-                    clearInterval(timer);
-                }
-            }, 250);
+        if (window.appready && window.Lampa && Lampa.Activity) {
+            setTimeout(function () { openCard(card); }, 150);
+            return;
         }
+        var fired = false;
+        var timer = 0;
+        var fire = function () {
+            if (fired) return;
+            fired = true;
+            if (timer) clearInterval(timer);
+            setTimeout(function () { openCard(card); }, 250);
+        };
+        if (window.Lampa && Lampa.Listener && typeof Lampa.Listener.follow === 'function') {
+            Lampa.Listener.follow('app', function (ev) {
+                if (ev && ev.type === 'ready') fire();
+            });
+        }
+        var retries = 0;
+        timer = setInterval(function () {
+            retries += 1;
+            if (window.appready && window.Lampa && Lampa.Activity) {
+                fire();
+            } else if (retries >= 40) {
+                clearInterval(timer);
+                if (window.Lampa && Lampa.Activity) fire();
+            }
+        }, 250);
     }
 
     document.addEventListener('webOSRelaunch', function (e) {

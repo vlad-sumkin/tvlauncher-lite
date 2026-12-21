@@ -10,7 +10,7 @@ if [ ! -f "$PAYLOAD/tvlauncher" ]; then
     exit 1
 fi
 
-mkdir -p "$DEST/lib" "$DEST/hbr"
+mkdir -p "$DEST"
 
 cp "$PAYLOAD/tvlauncher" "$DEST/tvlauncher.new"
 chmod 755 "$DEST/tvlauncher.new"
@@ -23,14 +23,7 @@ for f in takeover.sh boot.sh debloat.sh; do
     fi
 done
 
-if [ -d "$PAYLOAD/lib" ]; then
-    cp -f "$PAYLOAD"/lib/* "$DEST/lib/"
-fi
-
-if [ -d "$PAYLOAD/hbr" ]; then
-    cp -f "$PAYLOAD"/hbr/* "$DEST/hbr/"
-    chmod 755 "$DEST/hbr/"*.sh 2>/dev/null || true
-fi
+rm -rf "$DEST/lib" "$DEST/hbr"
 
 if [ -f "$PAYLOAD/VERSION" ]; then
     cp "$PAYLOAD/VERSION" "$DEST/.ipk-version"

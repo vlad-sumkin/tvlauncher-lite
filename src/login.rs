@@ -3,7 +3,7 @@
 use crate::gfx::*;
 use crate::jellyfin::{self, Config, Qc};
 use crate::sdl::*;
-use crate::{lampa, plex, youtube};
+use crate::{lampa, youtube};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
@@ -83,8 +83,6 @@ pub enum Signed {
     Jellyfin(Config),
     /// The tokens are saved in `youtube.json`.
     Youtube,
-    /// The token is saved in `plex.json`.
-    Plex,
     /// The CUB token is saved in `lampa.json`.
     Lampa,
 }
@@ -93,7 +91,6 @@ pub enum Signed {
 enum Provider {
     Jellyfin,
     Youtube,
-    Plex,
     Lampa,
 }
 
@@ -182,14 +179,6 @@ impl Login {
         l
     }
 
-    pub fn plex(g: &Gfx, root: &str, wake: u32) -> Login {
-        let mut l = Login::blank(g, root, wake, None);
-        l.provider = Provider::Plex;
-        l.title = g.text(g.f_label, "Вход в Plex", 0);
-        l.start(g, None, false);
-        l
-    }
-
     pub fn lampa(g: &Gfx, root: &str, wake: u32) -> Login {
         let mut l = Login::blank(g, root, wake, None);
         l.provider = Provider::Lampa;
@@ -206,11 +195,6 @@ impl Login {
                 self.rx = youtube::device_flow(self.root.clone(), self.wake, self.cancel.clone());
                 self.step = Step::Searching;
                 return self.say(g, "Запрос кода у YouTube...", None, None);
-            }
-            Provider::Plex => {
-                self.rx = plex::pin_flow(self.root.clone(), self.wake, self.cancel.clone());
-                self.step = Step::Searching;
-                return self.say(g, "Запрос кода у Plex...", None, None);
             }
             Provider::Lampa => {
                 self.rx = lampa::device_login(self.root.clone(), self.wake, self.cancel.clone());
@@ -271,7 +255,6 @@ impl Login {
                     self.say(g, &e, None, Some("OK — повторить   Назад — закрыть"));
                 }
                 Qc::Done(cfg) => return Some(Signed::Jellyfin(*cfg)),
-                Qc::Linked if self.provider == Provider::Plex => return Some(Signed::Plex),
                 Qc::Linked if self.provider == Provider::Lampa => return Some(Signed::Lampa),
                 Qc::Linked => return Some(Signed::Youtube),
             }

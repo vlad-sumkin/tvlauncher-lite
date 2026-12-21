@@ -1,6 +1,5 @@
-//! A dialog that asks for one line of text with an on-screen keyboard: addresses, user names, passwords. The
-//! remote's number keys and a USB keyboard type too.
-use crate::avatars;
+//! A dialog that asks for one line of text with an on-screen keyboard. The remote's number keys and a USB
+//! keyboard type too.
 use crate::gfx::*;
 use crate::sdl::*;
 
@@ -163,12 +162,6 @@ const SEARCH_KEYS_RU: [&[(&str, u32)]; 6] = [
     ],
     &[("Space", 4), ("Delete", 3), ("Results", 3)],
 ];
-const PIN_KEYS: [&[(&str, u32)]; 4] = [
-    &[("1", 1), ("2", 1), ("3", 1)],
-    &[("4", 1), ("5", 1), ("6", 1)],
-    &[("7", 1), ("8", 1), ("9", 1)],
-    &[("Delete", 1), ("0", 1)],
-];
 const KEY_W: f32 = 108.0;
 const KEY_H: f32 = 64.0;
 const KEY_GAP: f32 = 10.0;
@@ -192,7 +185,6 @@ pub enum Typed {
 
 enum Layout {
     Text,
-    Pin(usize, usize),
     Search,
 }
 
@@ -205,7 +197,6 @@ pub struct Prompt {
     secret: bool,
     search: bool,
     russian: bool,
-    pin: Option<(usize, usize)>,
     shift: bool,
     sel: (usize, usize),
     field: Option<Tex>,
@@ -217,10 +208,6 @@ impl Prompt {
         Self::make(g, title, body, hint, text, secret, Layout::Text)
     }
 
-    pub fn pin(g: &Gfx, title: &str, body: &str, hint: &str, avatar: usize, digits: usize) -> Self {
-        Self::make(g, title, body, hint, "", true, Layout::Pin(avatar, digits))
-    }
-
     pub(crate) fn search(g: &Gfx) -> Self {
         Self::make(g, "", "", "", "", false, Layout::Search)
     }
@@ -229,33 +216,17 @@ impl Prompt {
         &self.text
     }
 
-    pub fn is_pin(&self) -> bool {
-        self.pin.is_some()
-    }
-
     fn make(g: &Gfx, title: &str, body: &str, hint: &str, text: &str, secret: bool, layout: Layout) -> Self {
-        let keypad = match layout {
-            Layout::Pin(avatar, digits) => Some((avatar, digits)),
-            _ => None,
-        };
-        let pin = keypad.is_some();
         let mut p = Prompt {
-            title: (!title.is_empty())
-                .then(|| g.text(if pin { g.f_title } else { g.f_label }, title, 0))
-                .flatten(),
-            body: g.text(
-                if pin { g.f_sub } else { g.f_menu },
-                body,
-                if pin { 800 } else { PANEL_W as u32 - 96 },
-            ),
+            title: (!title.is_empty()).then(|| g.text(g.f_label, title, 0)).flatten(),
+            body: g.text(g.f_menu, body, PANEL_W as u32 - 96),
             hint: hint.to_string(),
             text: text.to_string(),
             secret,
             search: matches!(layout, Layout::Search),
             russian: matches!(layout, Layout::Search),
-            pin: keypad,
             shift: false,
-            sel: (usize::from(!pin), 0),
+            sel: (1, 0),
             field: None,
             keys: vec![],
         };
@@ -265,9 +236,7 @@ impl Prompt {
     }
 
     fn layout(&self) -> &'static [&'static [(&'static str, u32)]] {
-        if self.pin.is_some() {
-            &PIN_KEYS
-        } else if self.search {
+        if self.search {
             if self.russian {
                 &SEARCH_KEYS_RU
             } else {
@@ -300,15 +269,7 @@ impl Prompt {
             .map(|r| {
                 r.iter()
                     .map(|(k, _)| {
-                        let font = if self.pin.is_none() || k.chars().count() == 1 {
-                            if k.chars().count() > 5 {
-                                g.f_label
-                            } else {
-                                g.f_menu
-                            }
-                        } else {
-                            g.f_label
-                        };
+                        let font = if k.chars().count() > 5 { g.f_label } else { g.f_menu };
                         g.text(font, &self.label(k), 0)
                     })
                     .collect()
@@ -318,14 +279,6 @@ impl Prompt {
 
     fn field(&mut self, g: &Gfx) {
         if self.search {
-            return;
-        }
-        if self.pin.is_some() {
-            self.field = if self.text.is_empty() {
-                g.text(g.f_sub, &self.hint, 0)
-            } else {
-                g.text(g.f_title, "* ".repeat(self.text.len()).trim_end(), 0)
-            };
             return;
         }
         let shown = if self.secret && !self.text.is_empty() {
@@ -373,9 +326,6 @@ impl Prompt {
     }
 
     fn typed(&mut self, g: &Gfx) -> Typed {
-        if self.pin.is_some_and(|(_, digits)| self.text.len() == digits) {
-            return Typed::Done(std::mem::take(&mut self.text));
-        }
         self.field(g);
         Typed::Stay
     }
@@ -389,7 +339,7 @@ impl Prompt {
             .and_then(char::from_u32)
             .filter(|c| (' '..='~').contains(c) || (self.search && c.is_alphanumeric()));
         if let Some(c) = typed {
-            if self.text.chars().count() < 400 && (self.pin.is_none() || c.is_ascii_digit()) {
+            if self.text.chars().count() < 400 {
                 self.text.push(c);
                 return self.typed(g);
             }
@@ -410,55 +360,7 @@ impl Prompt {
         Typed::Stay
     }
 
-    fn draw_pin(&self, g: &Gfx, avatar: usize) {
-        const WIDTH: f32 = 116.0;
-        const HEIGHT: f32 = 80.0;
-        const GAP: f32 = 12.0;
-        const AVATAR: f32 = 136.0;
-        let wide = 3.0 * WIDTH + 2.0 * GAP;
-        let left = (W - wide) / 2.0;
-        let center = |t: Option<&Tex>, cx: f32, cy: f32, color| {
-            if let Some(t) = t {
-                g.put(Some(t), cx - t.w as f32 / 2.0, cy - t.h as f32 / 2.0, color, 1.0);
-            }
-        };
-        avatars::backdrop(g);
-
-        avatars::draw(g, avatar, (W - AVATAR) / 2.0, 182.0, AVATAR);
-        let field_y = if let Some(title) = &self.title {
-            center(Some(title), W / 2.0, 360.0, TEXT);
-            center(self.body.as_ref(), W / 2.0, 418.0, TEXT);
-            465.0
-        } else {
-            center(self.body.as_ref(), W / 2.0, 354.0, TEXT);
-            402.0
-        };
-        g.rounded(left, field_y, wide, 68.0, 34.0, BLACK, 0.40);
-        center(self.field.as_ref(), W / 2.0, field_y + 34.0, TEXT);
-        for (r, row) in self.keys.iter().enumerate() {
-            for (i, key) in row.iter().enumerate() {
-                let x = left + i as f32 * (WIDTH + GAP);
-                let y = field_y + 88.0 + r as f32 * (HEIGHT + GAP);
-                let on = self.sel == (r, i);
-                let delete = r == 3 && i == 0;
-                if on || !delete {
-                    let fill = if on { WHITE } else { BLACK };
-                    g.rounded(x, y, WIDTH, HEIGHT, HEIGHT / 2.0, fill, if on { 1.0 } else { 0.25 });
-                }
-                center(
-                    key.as_ref(),
-                    x + WIDTH / 2.0,
-                    y + HEIGHT / 2.0,
-                    if on { BLACK } else { TEXT },
-                );
-            }
-        }
-    }
-
     pub fn draw(&self, g: &Gfx) {
-        if let Some((avatar, _)) = self.pin {
-            return self.draw_pin(g, avatar);
-        }
         g.fill(
             BLACK,
             0.7,

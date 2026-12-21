@@ -1,63 +1,28 @@
-//! The settings page: the categories on the left, the entries of the selected one on the right, as in
-//! Android TV's settings. The page holds only what is drawn and where the focus is; `App` says what each
-//! entry shows and does what a chosen entry asks for.
+//! The settings page: categories on the left, entries on the right.
 use crate::gfx::*;
 use crate::sdl::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Act {
-    AddProfile,
-    Profile(usize),
-    ThisTv(usize),
-    ProfileName,
-    ProfilePicture,
-    ProfilePin,
-    RemovePin,
-    DeleteProfile,
-    AllowedApp(usize),
-    RecapSearch,
     None,
     Jellyfin,
     JfApp,
     Youtube,
     YtApp,
-    Plex,
-    PlexApp,
     Lampa,
     LampaApp,
-    Discovery(crate::discovery::Service),
-    /// Whether Jellyfin titles play in the launcher's own player.
-    JfPlayer,
-    /// The language films start in, how their subtitles start, and the subtitles' language.
-    AudioLang,
-    LibLang,
-    SubMode,
-    SubLang,
-    /// How films are delivered (as they are, or by the server), and the most the server's conversion may send.
-    Direct,
-    Quality,
-    /// What follows an episode: a countdown during the credits, one after them, or nothing.
-    NextEp,
-    /// Whether DTS and TrueHD go to a receiver unconverted.
-    Lossless,
-    /// Installs or removes the kernel module that the receiver link needs for TrueHD and full-rate DTS-HD.
-    Hbr,
-    /// The switch of a Continue watching row on Home: WATCH (Jellyfin) or PLEX.
+    /// Toggle a Continue watching row on Home: `WATCH` (Jellyfin) or `LAMPA`.
     Watching(usize),
-    /// Where the TV channels come from, and the guide.
-    TvSource,
-    TvGuide,
-    /// One group of `debloat.sh`.
+    /// Toggle a tab by its place in the current order.
+    Tab(usize),
+    /// Toggle one group of `debloat.sh`.
     Debloat(&'static str),
     Boot,
-    /// A tab, by its place in the order.
-    Tab(usize),
 }
 
 pub enum Value {
     Text(String),
     Switch(bool),
-    Profile { avatar: usize, role: String },
 }
 
 pub struct Entry {
@@ -86,7 +51,6 @@ struct EntryTex {
     desc: Option<Tex>,
     value: Option<Tex>,
     switch: Option<bool>,
-    avatar: Option<usize>,
 }
 
 struct CatTex {
@@ -98,7 +62,6 @@ struct CatTex {
 pub struct Page {
     title: Option<Tex>,
     scope: Option<Tex>,
-    avatar: Option<usize>,
     help: Option<Tex>,
     cats: Vec<CatTex>,
     pub cat: usize,
@@ -116,11 +79,9 @@ const PANE_W: f32 = W - MARGIN - PANE_X;
 const ROW_STEP: f32 = 148.0;
 const ENTRY_H: f32 = 132.0;
 const ON: Color = rgb(52, 168, 83);
-/// How many categories and entries fit above the help line; longer lists scroll with the focus.
 const CATS_SHOWN: usize = 7;
 const ENTRIES_SHOWN: usize = 5;
 
-/// The first item drawn, so that `sel` is on screen.
 fn first(sel: usize, shown: usize) -> usize {
     sel.saturating_sub(shown - 1)
 }
@@ -146,7 +107,7 @@ fn entry_rect(i: usize) -> FRect {
 impl Page {
     pub fn new(
         g: &Gfx,
-        (title, scope, avatar): (&str, &str, Option<usize>),
+        (title, scope): (&str, &str),
         cats: Vec<Category>,
         (cat, row, pane): (usize, usize, bool),
     ) -> Page {
@@ -169,14 +130,8 @@ impl Page {
                             _ => None,
                         },
                         value: match &e.value {
-                            Value::Text(t) | Value::Profile { role: t, .. } => {
-                                g.text(g.f_row, &crate::jellyfin::clip(t, 25), 0)
-                            }
+                            Value::Text(t) => g.text(g.f_row, &crate::jellyfin::clip(t, 25), 0),
                             Value::Switch(_) => None,
-                        },
-                        avatar: match e.value {
-                            Value::Profile { avatar, .. } => Some(avatar),
-                            _ => None,
                         },
                     })
                     .collect(),
@@ -188,7 +143,6 @@ impl Page {
         Page {
             title: g.text(g.f_hero, title, 0),
             scope: g.text(g.f_sub, scope, 0),
-            avatar,
             help: g.text(
                 g.f_label,
                 "Вверх / Вниз — выбор   •   OK — открыть   •   Влево — разделы   •   Назад — выход",
@@ -238,16 +192,10 @@ impl Page {
             w: W,
             h: H,
         };
-        crate::avatars::backdrop(g);
+        g.settings_backdrop();
         g.fill(BLACK, 0.52, full);
-        let x = if let Some(avatar) = self.avatar {
-            crate::avatars::draw(g, avatar, MARGIN, 68.0, 124.0);
-            MARGIN + 152.0
-        } else {
-            MARGIN
-        };
-        g.put(self.scope.as_ref(), x, 64.0, DIM, 1.0);
-        g.put(self.title.as_ref(), x, 105.0, TEXT, 1.0);
+        g.put(self.scope.as_ref(), MARGIN, 64.0, DIM, 1.0);
+        g.put(self.title.as_ref(), MARGIN, 105.0, TEXT, 1.0);
         g.fill(
             rgb(69, 68, 72),
             1.0,
@@ -301,12 +249,7 @@ impl Page {
             let dh = e.desc.as_ref().map_or(0.0, |t| t.h as f32);
             let gap = if dh > 0.0 { 8.0 } else { 0.0 };
             let top = r.y + (r.h - th - dh - gap) / 2.0;
-            let x = if let Some(avatar) = e.avatar {
-                crate::avatars::draw(g, avatar, r.x + 32.0, r.y + (r.h - 80.0) / 2.0, 80.0);
-                r.x + 142.0
-            } else {
-                r.x + 36.0
-            };
+            let x = r.x + 36.0;
             g.put(e.title.as_ref(), x, top, head, 1.0);
             g.put(e.desc.as_ref(), x, top + th + gap, sub, 1.0);
             if let Some(t) = &e.value {
@@ -343,7 +286,6 @@ mod tests {
         let mut page = Page {
             title: None,
             scope: None,
-            avatar: None,
             help: None,
             cats: vec![CatTex {
                 name: None,
@@ -354,7 +296,6 @@ mod tests {
                     desc: None,
                     value: None,
                     switch: Some(true),
-                    avatar: None,
                 }],
             }],
             cat: 0,
@@ -376,9 +317,6 @@ mod tests {
         let c = cat_rect(CATS_SHOWN - 1);
         let e = entry_rect(ENTRIES_SHOWN - 1);
         assert!(c.y + c.h < help && e.y + e.h < help);
-        assert!(
-            cat_rect(CATS_SHOWN).y + SIDE_H >= help - 16.0,
-            "one more category would reach the help line"
-        );
+        assert!(cat_rect(CATS_SHOWN).y + SIDE_H >= help - 16.0);
     }
 }

@@ -100,19 +100,6 @@ impl Config {
         self.get_within(path, 6)
     }
 
-    /// For a long answer (a whole library), once `get` has shown that the server is awake.
-    pub(crate) fn post(&self, path: &str) -> Result<(), String> {
-        request_within(&self.server, Some(""), path, &self.auth(), 6).map(drop)
-    }
-
-    pub(crate) fn delete(&self, path: &str) -> Result<(), String> {
-        let r = net::delete(&format!("{}{path}", self.server), &[("Authorization", self.auth())], 10)?;
-        (200..300)
-            .contains(&r.status)
-            .then_some(())
-            .ok_or(format!("HTTP {}", r.status))
-    }
-
     pub(crate) fn get_within(&self, path: &str, secs: u64) -> Result<Vec<u8>, String> {
         request_within(&self.server, None, path, &self.auth(), secs)
     }
@@ -130,13 +117,20 @@ impl Config {
         it.icons.extend(w.card.clone());
         it.progress = w.progress;
         it.cover = true;
+        it.restart = app.contains("litefin");
         it.color = Color {
             r: 40,
             g: 46,
             b: 58,
             a: 255,
         };
-        it.params = Some(json!({ "itemId": w.id, "userId": self.user_id, "serverId": self.server_id }));
+        it.params = Some(json!({
+            "itemId": w.id,
+            "userId": self.user_id,
+            "serverId": self.server_id,
+            "title": w.title,
+            "play": true,
+        }));
         it
     }
 }
@@ -164,7 +158,6 @@ pub fn sign_out(root: &str, cfg: &Config) {
             let _ = std::fs::remove_file(e.path());
         }
     }
-    crate::detail::prune_pictures(root);
 }
 
 /// The cache holds YouTube's files too: these are Jellyfin's.
@@ -375,7 +368,7 @@ fn connect(
         device,
     };
     if cancel.load(Ordering::SeqCst) {
-        let _ = cfg.post("/Sessions/Logout");
+        let _ = request_within(&cfg.server, Some(""), "/Sessions/Logout", &cfg.auth(), 6);
         return Ok(None);
     }
     cfg.save(root)

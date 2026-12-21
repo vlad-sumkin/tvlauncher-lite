@@ -18,6 +18,18 @@ use std::sync::Arc;
 
 pub const DEFAULT_APP: &str = "lampa.tv";
 pub const VIEW_ID: &str = "lampa";
+pub const VIEW_NAME: &str = "Избранное";
+/// Lampa favorites categories shown as shelves on the Favorites tab (watch history is excluded).
+pub const FAVORITE_CATEGORIES: [(&str, &str); 8] = [
+    ("book", "Закладки"),
+    ("like", "Понравилось"),
+    ("wath", "Позже"),
+    ("look", "Смотрю"),
+    ("scheduled", "Запланировано"),
+    ("continued", "Ожидает"),
+    ("viewed", "Просмотрено"),
+    ("thrown", "Брошено"),
+];
 const MIRRORS: [&str; 3] = ["cub.best", "cub.black", "cubnotrip.top"];
 const IMG_MIRRORS: [&str; 3] = [
     "https://imagetmdb.com/t/p/",
@@ -27,6 +39,7 @@ const IMG_MIRRORS: [&str; 3] = [
 const UA: &str = "Mozilla/5.0 (SmartTV; webOS) tvlauncher";
 const MAX_ITEMS: usize = 20;
 const MIN_AGE: u64 = 10 * 60;
+const CACHE_VERSION: u64 = 2;
 
 /// `<DIR>/lampa.json` (mode 600): CUB domain, auth token and profile id.
 #[derive(Clone, Default, Debug)]
@@ -283,9 +296,11 @@ pub struct Tile {
     pub title: String,
     pub sub: String,
     pub progress: f32,
-    pub card: Value,
+    pub card_data: Value,
+    pub card: Option<String>,
     pub bg: Option<String>,
-    pub thumb: Option<String>,
+    card_raw: Option<String>,
+    bg_raw: Option<String>,
 }
 
 impl Tile {
@@ -298,7 +313,9 @@ impl Tile {
         );
         it.sub = Some(self.sub.clone()).filter(|s| !s.is_empty());
         it.bg = self.bg.clone();
-        it.icons.extend(self.bg.clone());
+        if let Some(p) = self.card.as_ref().or(self.bg.as_ref()) {
+            it.icons.push(p.clone());
+        }
         it.progress = self.progress;
         it.cover = true;
         it.color = Color {
@@ -307,7 +324,7 @@ impl Tile {
             b: 54,
             a: 255,
         };
-        it.params = Some(json!({ "lampaCard": self.card }));
+        it.params = Some(json!({ "lampaCard": self.card_data }));
         it
     }
 }
@@ -334,20 +351,47 @@ pub fn cached(root: &str) -> Vec<Tile> {
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
+    let is_v2 = v["v"].as_u64() == Some(CACHE_VERSION);
     v["items"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|o| {
+            let bg = if is_v2 {
+                o["bg"].as_str().map(String::from)
+            } else {
+                None
+            };
+            let card = o["card"].as_str().map(String::from).or_else(|| bg.clone());
             Some(Tile {
                 id: o["id"].as_str()?.into(),
                 method: o["method"].as_str().unwrap_or("movie").into(),
                 title: o["title"].as_str()?.into(),
                 sub: o["sub"].as_str().unwrap_or_default().into(),
                 progress: o["progress"].as_f64().unwrap_or(0.0) as f32,
-                card: o["card"].clone(),
-                bg: o["bg"].as_str().map(String::from),
-                thumb: None,
+                card_data: o["cardData"].clone(),
+                card,
+                bg,
+                card_raw: None,
+                bg_raw: None,
+            })
+        })
+        .collect()
+}
+
+/// Real 16:9 Lampa backdrops usable as rotating Home background fallback when Jellyfin has none.
+pub fn backdrops(root: &str) -> Vec<crate::jellyfin::Backdrop> {
+    cached(root)
+        .into_iter()
+        .filter_map(|t| {
+            let path = t.bg?;
+            if !std::path::Path::new(&format!("{root}{path}")).exists() {
+                return None;
+            }
+            Some(crate::jellyfin::Backdrop {
+                path,
+                title: t.title,
+                sub: t.sub,
             })
         })
         .collect()
@@ -396,17 +440,14 @@ fn card_title(card: &Value, method: &str) -> String {
     String::new()
 }
 
+fn favorite_label(kind: &str) -> Option<&'static str> {
+    FAVORITE_CATEGORIES.iter().find(|(k, _)| *k == kind).map(|(_, v)| *v)
+}
+
 fn bookmark_genre(kind: &str) -> Option<&'static str> {
     match kind {
-        "look" => Some("Смотрю"),
         "history" => Some("История"),
-        "wath" => Some("Позже"),
-        "book" => Some("Закладки"),
-        "like" => Some("Понравилось"),
-        "scheduled" => Some("Запланировано"),
-        "continued" => Some("Ожидает"),
-        "viewed" => Some("Просмотрено"),
-        _ => None,
+        _ => favorite_label(kind),
     }
 }
 
@@ -566,20 +607,27 @@ fn build_tiles(bookmarks: &[ParsedBookmark], notes: &HashMap<String, String>) ->
         } else {
             format!("{meta}\n{}", crate::jellyfin::clip(overview, 220))
         };
-        let thumb = b.card["backdrop_path"]
+        let bg_raw = b.card["backdrop_path"]
             .as_str()
             .filter(|s| !s.is_empty())
-            .or_else(|| b.card["poster_path"].as_str().filter(|s| !s.is_empty()))
             .map(String::from);
+        let card_raw = bg_raw.clone().or_else(|| {
+            b.card["poster_path"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+        });
         out.push(Tile {
             id: b.id.clone(),
             method: b.method.clone(),
             title: b.title.clone(),
             sub,
             progress: 0.0,
-            card: b.card.clone(),
+            card_data: b.card.clone(),
+            card: None,
             bg: None,
-            thumb,
+            card_raw,
+            bg_raw,
         });
         if out.len() >= MAX_ITEMS {
             break;
@@ -592,6 +640,9 @@ fn build_library(bookmarks: &[ParsedBookmark]) -> Vec<Title> {
     let mut order: Vec<String> = vec![];
     let mut by_key: HashMap<String, (ParsedBookmark, Vec<String>, bool, bool)> = HashMap::new();
     for b in bookmarks {
+        let Some(label) = favorite_label(&b.kind) else {
+            continue;
+        };
         let key = format!("{}:{}", b.method, b.id);
         let entry = by_key.entry(key.clone()).or_insert_with(|| {
             order.push(key);
@@ -600,10 +651,8 @@ fn build_library(bookmarks: &[ParsedBookmark]) -> Vec<Title> {
         if b.time > entry.0.time {
             entry.0.time = b.time;
         }
-        if let Some(g) = bookmark_genre(&b.kind) {
-            if !entry.1.iter().any(|x| x == g) {
-                entry.1.push(g.into());
-            }
+        if !entry.1.iter().any(|x| x == label) {
+            entry.1.push(label.into());
         }
         if b.kind == "viewed" {
             entry.2 = true;
@@ -615,7 +664,13 @@ fn build_library(bookmarks: &[ParsedBookmark]) -> Vec<Title> {
     order
         .into_iter()
         .filter_map(|k| by_key.remove(&k))
-        .map(|(b, genres, played, watching)| {
+        .map(|(b, mut genres, played, watching)| {
+            genres.sort_by_key(|g| {
+                FAVORITE_CATEGORIES
+                    .iter()
+                    .position(|(_, label)| label == g)
+                    .unwrap_or(usize::MAX)
+            });
             let year = b.card["release_date"]
                 .as_str()
                 .or_else(|| b.card["first_air_date"].as_str())
@@ -664,9 +719,9 @@ fn build_library(bookmarks: &[ParsedBookmark]) -> Vec<Title> {
         .collect()
 }
 
-fn download_thumb(path: &str) -> Option<Vec<u8>> {
+fn download_img(path: &str, sizes: &[&str]) -> Option<Vec<u8>> {
     let clean = path.trim_start_matches('/');
-    for size in ["w780", "w500"] {
+    for size in sizes {
         for base in IMG_MIRRORS {
             let url = format!("{base}{size}/{clean}");
             if let Ok(r) = net::curl(&url, UA, &[], None, 10) {
@@ -689,19 +744,29 @@ fn save_tiles(root: &str, list: &[Tile]) {
                 "title": t.title,
                 "sub": t.sub,
                 "progress": t.progress,
+                "cardData": t.card_data,
                 "card": t.card,
                 "bg": t.bg,
             })
         })
         .collect();
-    let _ = std::fs::write(cache_file(root), json!({ "items": items }).to_string());
+    let _ = std::fs::write(
+        cache_file(root),
+        json!({ "v": CACHE_VERSION, "items": items }).to_string(),
+    );
+    let keep: HashSet<String> = list
+        .iter()
+        .flat_map(|t| [t.card.as_deref(), t.bg.as_deref()])
+        .flatten()
+        .filter_map(|p| p.rsplit('/').next().map(String::from))
+        .collect();
     for e in std::fs::read_dir(format!("{root}{DIR}/cache"))
         .into_iter()
         .flatten()
         .flatten()
     {
         let name = e.file_name().to_string_lossy().into_owned();
-        if name.starts_with("lampa-") && !list.iter().any(|t| name == format!("lampa-{}-{}.img", t.method, t.id)) {
+        if name.starts_with("lampa-") && !keep.contains(&name) {
             let _ = std::fs::remove_file(e.path());
         }
     }
@@ -712,8 +777,15 @@ fn age(path: &str) -> Option<u64> {
     std::time::SystemTime::now().duration_since(m).ok().map(|d| d.as_secs())
 }
 
+fn cache_has_v2(root: &str) -> bool {
+    std::fs::read(cache_file(root))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .is_some_and(|v| v["v"].as_u64() == Some(CACHE_VERSION))
+}
+
 fn refresh(root: &str, cfg: &Config, force: bool) -> Result<Option<Vec<Tile>>, String> {
-    if !force && age(&cache_file(root)).is_some_and(|a| a < MIN_AGE) {
+    if !force && cache_has_v2(root) && age(&cache_file(root)).is_some_and(|a| a < MIN_AGE) {
         return Ok(None);
     }
     std::fs::create_dir_all(format!("{root}{DIR}/cache")).map_err(|e| e.to_string())?;
@@ -725,14 +797,26 @@ fn refresh(root: &str, cfg: &Config, force: bool) -> Result<Option<Vec<Tile>>, S
         .unwrap_or_default();
     let mut tiles = build_tiles(&bookmarks, &notes);
     for t in &mut tiles {
-        let path = format!("{DIR}/cache/lampa-{}-{}.img", t.method, t.id);
-        let full = format!("{root}{path}");
-        if std::path::Path::new(&full).exists() {
-            t.bg = Some(path);
-        } else if let Some(raw_path) = &t.thumb {
-            if let Some(bytes) = download_thumb(raw_path) {
+        if let Some(raw_bg) = &t.bg_raw {
+            let path = format!("{DIR}/cache/lampa-b-{}-{}.img", t.method, t.id);
+            let full = format!("{root}{path}");
+            if std::path::Path::new(&full).exists() {
+                t.bg = Some(path.clone());
+                t.card = Some(path);
+            } else if let Some(bytes) = download_img(raw_bg, &["w1280", "w780"]) {
                 if std::fs::write(&full, bytes).is_ok() {
-                    t.bg = Some(path);
+                    t.bg = Some(path.clone());
+                    t.card = Some(path);
+                }
+            }
+        } else if let Some(raw_card) = &t.card_raw {
+            let path = format!("{DIR}/cache/lampa-p-{}-{}.img", t.method, t.id);
+            let full = format!("{root}{path}");
+            if std::path::Path::new(&full).exists() {
+                t.card = Some(path);
+            } else if let Some(bytes) = download_img(raw_card, &["w500", "w342"]) {
+                if std::fs::write(&full, bytes).is_ok() {
+                    t.card = Some(path);
                 }
             }
         }
@@ -741,7 +825,7 @@ fn refresh(root: &str, cfg: &Config, force: bool) -> Result<Option<Vec<Tile>>, S
     let lib_titles = build_library(&bookmarks);
     let view = View {
         id: VIEW_ID.into(),
-        name: "Lampa".into(),
+        name: VIEW_NAME.into(),
         server: String::new(),
         server_name: "CUB".into(),
         src: library::Source::Lampa,
@@ -784,7 +868,7 @@ pub fn libraries(root: &str, cfg: &Config, force: bool, send: &dyn Fn(Got) -> bo
     let lib_titles = build_library(&bookmarks);
     let view = View {
         id: VIEW_ID.into(),
-        name: "Lampa".into(),
+        name: VIEW_NAME.into(),
         server: String::new(),
         server_name: "CUB".into(),
         src: library::Source::Lampa,
@@ -796,6 +880,35 @@ pub fn libraries(root: &str, cfg: &Config, force: bool, send: &dyn Fn(Got) -> bo
     let _ = send(Got::Titles(VIEW_ID.into(), lib_titles, library::Source::Lampa));
     let _ = send(Got::Refreshed);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn library_excludes_history_and_tiles_skip_portrait_backdrop() {
+        let dump = json!({
+            "bookmarks": [
+                { "type": "history", "time": 300, "data": { "id": 1, "title": "Только история", "poster_path": "/p1.jpg" } },
+                { "type": "book", "time": 200, "data": { "id": 2, "title": "В закладках", "poster_path": "/p2.jpg" } },
+                { "type": "like", "time": 250, "data": { "id": 2, "title": "В закладках", "poster_path": "/p2.jpg" } },
+                { "type": "look", "time": 100, "data": { "id": 3, "name": "Сериал", "backdrop_path": "/b3.jpg", "poster_path": "/p3.jpg" } }
+            ]
+        });
+        let parsed = parse_bookmarks(&dump);
+        let lib = build_library(&parsed);
+        assert_eq!(lib.len(), 2);
+        assert!(lib.iter().all(|t| t.id != "movie:1"));
+        let book = lib.iter().find(|t| t.id == "movie:2").unwrap();
+        assert_eq!(book.genres(), &["Закладки".to_string(), "Понравилось".to_string()]);
+        let tiles = build_tiles(&parsed, &HashMap::new());
+        let no_bg = tiles.iter().find(|t| t.id == "2").unwrap();
+        assert!(no_bg.bg_raw.is_none());
+        assert_eq!(no_bg.card_raw.as_deref(), Some("/p2.jpg"));
+        let with_bg = tiles.iter().find(|t| t.id == "3").unwrap();
+        assert_eq!(with_bg.bg_raw.as_deref(), Some("/b3.jpg"));
+    }
 }
 
 #[cfg(test)]

@@ -1,19 +1,22 @@
 [package]
 name = "tvlauncher"
-version = "0.8.0"
+version = "0.8.1"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "An Android TV-style Home for rooted LG webOS TVs."
+description = "Lightweight Russian Android TV-style Home for rooted LG webOS TVs."
 
 [dependencies]
 libc = "0.2"
 minreq = { version = "2", default-features = false }
 serde_json = "1"
-dolby_vision = { version = "=3.4.0", default-features = false }
 
 [profile.release]
 opt-level = 3
-lto = true
+lto = "fat"
 codegen-units = 1
 panic = "abort"
-strip = true
+strip = "symbols"
+overflow-checks = false
+debug = false
+debug-assertions = false
+incremental = false

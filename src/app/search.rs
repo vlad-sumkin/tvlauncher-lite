@@ -201,8 +201,6 @@ impl App {
             origin: self.search_origin,
             expand: 0.0,
         });
-        self.detail = None;
-        self.detail_back.clear();
         self.mode = Mode::Search;
     }
 
@@ -317,10 +315,8 @@ impl App {
                     self.tab = tab;
                     self.search_f = false;
                     self.mode = Mode::Browse;
-                    self.open_title();
-                    if self.detail.is_none() {
-                        self.return_to_search();
-                    }
+                    self.open_in_app();
+                    self.return_to_search();
                 } else {
                     s.invalidate();
                 }
@@ -367,12 +363,12 @@ mod tests {
     fn search_merges_only_shared_ids_and_keeps_the_best_match() {
         let titles = [
             ("jf", "1", "The Arrival", Some("tmdbm1"), 0),
-            ("plex2", "1", "Arrival", Some("tmdbm1"), 1),
-            ("plex1", "1", "Arrival", Some("tmdbtv1"), 2),
+            ("lmp2", "1", "Arrival", Some("tmdbm1"), 1),
+            ("lmp1", "1", "Arrival", Some("tmdbtv1"), 2),
             ("jf", "2", "Arrival Day", None, 3),
             ("jf", "3", "Un été", None, 4),
             ("jf", "4", "Arrival", None, 5),
-            ("plex1", "5", "Arrival", None, 6),
+            ("lmp1", "5", "Arrival", None, 6),
         ];
         assert_eq!(matches("aRRIVAL", titles.into_iter()), [5, 2, 6, 1, 3]);
         assert_eq!(matches("the arrival", titles.into_iter()), [0]);

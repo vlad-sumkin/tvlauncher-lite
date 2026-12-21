@@ -1,12 +1,11 @@
 name: Build
 
-# Every push and pull request builds and checks the package. A tag like v0.1.1 also publishes it as a GitHub release.
+# Every push and pull request builds and checks the package. A tag like v0.8.1 also publishes it as a GitHub release.
 on:
   push:
     branches: [main]
     tags: ["v*"]
   pull_request:
-  # called by release-please.yml after it creates a release (tags made with GITHUB_TOKEN start no workflows)
   workflow_call:
     inputs:
       tag:
@@ -19,7 +18,6 @@ permissions:
 env:
   # The TV build needs nightly for -Zbuild-std. Pinned so a new nightly cannot break a release by surprise.
   NIGHTLY: nightly-2026-11-21
-  # webosbrew's toolchain, the same revision Native Jelly uses. No linux-x86_64 build is published, hence the arm64 runner.
   NDK_REL: webos-d7ed7ee.6
   NDK_SHA256: 45a2d12ff557457d92cde4fddaa77a6f1090fca03adc43bb74397e5e0c379501
 
@@ -29,7 +27,6 @@ jobs:
     permissions:
       contents: write
     env:
-      # the release to publish to: the called tag, or the pushed one; empty on a normal push or pull request
       TAG: ${{ inputs.tag || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
     steps:
       - uses: actions/checkout@v4
@@ -44,7 +41,7 @@ jobs:
           cargo fmt --check
           cargo clippy --release --all-targets -- -D warnings
           cargo test --release
-          shellcheck -S warning -e SC2034,SC2048,SC3013 -s sh takeover.sh boot.sh debloat.sh install.sh hbr/hbr.sh ipk/sync-to-system.sh
+          shellcheck -S warning -e SC2034,SC2048,SC3013 -s sh takeover.sh boot.sh debloat.sh install.sh ipk/sync-to-system.sh
           sh tools/debloat-test.sh
           sh tools/early-test.sh
 
@@ -53,7 +50,6 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/webos-ndk
-          # relocate-sdk.sh bakes absolute paths into the toolchain, so the path must be the same at restore.
           key: webos-ndk-${{ env.NDK_REL }}
 
       - name: webOS NDK (download)
@@ -65,32 +61,6 @@ jobs:
           echo "$NDK_SHA256  /tmp/ndk.tar.bz2" | sha256sum -c -
           tar xjf /tmp/ndk.tar.bz2 -C ~/webos-ndk
           (cd ~/webos-ndk/arm-webos-linux-gnueabi_sdk-buildroot && ./relocate-sdk.sh)
-
-      - name: FFmpeg for the TV (cached)
-        id: ffmpeg
-        uses: actions/cache@v4
-        with:
-          path: |
-            build/ffmpeg-arm
-            build/ffmpeg-*.tar.xz
-          key: ffmpeg-arm-${{ hashFiles('tools/build-ffmpeg.sh') }}
-
-      - name: FFmpeg for the TV (build)
-        if: steps.ffmpeg.outputs.cache-hit != 'true'
-        run: sh tools/build-ffmpeg.sh arm
-
-      - name: libass for the TV (cached)
-        id: libass
-        uses: actions/cache@v4
-        with:
-          path: |
-            build/libass-arm
-            build/libass-src
-          key: libass-arm-${{ hashFiles('tools/build-libass.sh') }}
-
-      - name: libass for the TV (build)
-        if: steps.libass.outputs.cache-hit != 'true'
-        run: sh tools/build-libass.sh arm
 
       - name: Rust nightly with rust-src
         run: rustup toolchain install "$NIGHTLY" --profile minimal --component rust-src
@@ -105,7 +75,7 @@ jobs:
       - name: Package
         run: |
           make release NIGHTLY="$NIGHTLY"
-          # the precompiled std would emit an ARMv6 barrier that is SIGILL on the TV
+          ls -lh target/arm-unknown-linux-gnueabi/release/tvlauncher
           n=$(~/webos-ndk/arm-webos-linux-gnueabi_sdk-buildroot/bin/arm-webos-linux-gnueabi-objdump -d target/arm-unknown-linux-gnueabi/release/tvlauncher | grep -c p15 || true)
           [ "$n" = 0 ] || { echo "::error::the binary contains $n CP15 instructions"; exit 1; }
           if [ -n "$TAG" ]; then
@@ -122,8 +92,6 @@ jobs:
             dist/*.manifest.json
             dist/repo.json
             dist/largeIcon.png
-            dist/ffmpeg-*.tar.xz
-            dist/libass-sources.tar.xz
 
       - name: Publish the release
         if: env.TAG != ''
@@ -131,9 +99,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/*.tar.gz dist/*.tar.gz.sha256 dist/*.ipk dist/*.manifest.json dist/repo.json dist/largeIcon.png dist/ffmpeg-*.tar.xz dist/libass-sources.tar.xz --clobber
+            gh release upload "$TAG" dist/*.tar.gz dist/*.tar.gz.sha256 dist/*.ipk dist/*.manifest.json dist/repo.json dist/largeIcon.png --clobber
           else
-            gh release create "$TAG" dist/*.tar.gz dist/*.tar.gz.sha256 dist/*.ipk dist/*.manifest.json dist/repo.json dist/largeIcon.png dist/ffmpeg-*.tar.xz dist/libass-sources.tar.xz --generate-notes --title "$TAG"
+            gh release create "$TAG" dist/*.tar.gz dist/*.tar.gz.sha256 dist/*.ipk dist/*.manifest.json dist/repo.json dist/largeIcon.png --generate-notes --title "$TAG"
           fi
 
       - name: Publish Homebrew feed

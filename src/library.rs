@@ -1,16 +1,12 @@
-//! The library tabs: each movie, series or collection library of the signed-in Jellyfin user and Plex account in
-//! a tab of its own, as rows of posters (Continue watching, Recently added, Unwatched, genres) and a grid of all
-//! titles, under the focused title's backdrop, details and overview. OK opens the title's page (`detail`), or the
-//! title in Native Jelly or PlxNative when films do not play in the launcher.
+//! The library tabs: each Jellyfin movie/series library and Lampa Favorites tab, shown as rows of posters.
+//! OK opens the title directly in Litefin or Lampa.
 //!
-//! The lists are cached (`cache/lib-*.json` for Jellyfin, `cache/plib-*.json` for Plex) and shown at once; a background thread asks for new ones when they
-//! are older than `MAX_AGE`, with the same short timeout as Continue watching, so a sleeping server is never
-//! waited for. Pictures are fetched only for the posters on screen and the focused backdrop.
+//! The lists are cached (`cache/lib-*.json` for Jellyfin, `cache/lmp-*.json` for Lampa) and shown at once;
+//! a background thread refreshes lists older than `MAX_AGE`. Pictures are fetched only for visible posters and
+//! the focused backdrop.
 use crate::data::{Item, Kind, DIR};
-use crate::discovery::Translation;
 use crate::gfx::*;
 use crate::jellyfin::{clip, Config};
-use crate::plex::encode;
 use crate::sdl::*;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -19,7 +15,6 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 const MAX_AGE: u64 = 5 * 60;
 /// The cache prefixes, which keep each source's lists and pictures apart.
 pub const JELLYFIN: &str = "lib";
-pub const PLEX: &str = "plib";
 pub const LAMPA: &str = "lmp";
 const POSTER_W: u32 = 300;
 const BACKDROP_W: u32 = 1280;
@@ -28,11 +23,8 @@ const BACKDROP_W: u32 = 1280;
 pub struct View {
     pub id: String,
     pub name: String,
-    /// The Plex server's `machineIdentifier`, which PlxNative needs; empty for Jellyfin.
     pub server: String,
     pub server_name: String,
-    /// Where a Plex library's pictures come from (saved with the list, which is why that file is private); None
-    /// for Jellyfin, whose address is in its login.
     pub src: Source,
 }
 
@@ -41,52 +33,10 @@ pub struct View {
 pub enum Source {
     None,
     Jellyfin(String),
-    Plex { base: String, token: String },
     Lampa,
 }
 
 impl Source {
-    /// An episode's still, `w` wide.
-    pub fn still(&self, id: &str, tag: &str, w: u32) -> Option<String> {
-        match self {
-            Source::None | Source::Lampa => None,
-            Source::Jellyfin(server) => Some(format!(
-                "{server}/Items/{id}/Images/Primary?maxWidth={w}&quality=80&tag={tag}"
-            )),
-            Source::Plex { base, token } => Some(format!(
-                "{base}/photo/:/transcode?width={w}&height={}&minSize=1&upscale=1&url={}&X-Plex-Token={token}",
-                w * 9 / 16,
-                encode(tag)
-            )),
-        }
-    }
-
-    /// The title's logo, with its transparency: a PNG.
-    pub fn logo(&self, id: &str, tag: &str) -> Option<String> {
-        match self {
-            Source::None | Source::Lampa => None,
-            Source::Jellyfin(server) => Some(format!(
-                "{server}/Items/{id}/Images/Logo?maxWidth=660&maxHeight=230&format=Png&tag={tag}"
-            )),
-            Source::Plex { base, token } => Some(format!(
-                "{base}/photo/:/transcode?width=660&height=230&minSize=0&upscale=0&format=png&url={}&X-Plex-Token={token}",
-                encode(tag)
-            )),
-        }
-    }
-
-    /// A person's photo or a poster, at least `w` wide. Plex fetches the picture when `tag` is an address of its
-    /// own (cast photos are on plex.tv), and scales it.
-    pub fn picture(&self, id: &str, tag: &str, w: u32) -> Option<String> {
-        match self {
-            Source::Plex { base, token } => Some(format!(
-                "{base}/photo/:/transcode?width={w}&height={w}&minSize=1&upscale=1&url={}&X-Plex-Token={token}",
-                encode(tag)
-            )),
-            _ => self.still(id, tag, w),
-        }
-    }
-
     fn url(&self, id: &str, backdrop: bool, tag: &str) -> Option<String> {
         match self {
             Source::None => None,
@@ -99,17 +49,6 @@ impl Source {
                 };
                 Some(format!(
                     "{server}/Items/{id}/Images/{kind}?maxWidth={w}&quality=80&tag={tag}"
-                ))
-            }
-            Source::Plex { base, token } => {
-                let (w, h) = if backdrop {
-                    (BACKDROP_W, BACKDROP_W * 9 / 16)
-                } else {
-                    (POSTER_W, POSTER_W * 3 / 2)
-                };
-                Some(format!(
-                    "{base}/photo/:/transcode?width={w}&height={h}&minSize=1&upscale=1&url={}&X-Plex-Token={token}",
-                    encode(tag)
                 ))
             }
         }
@@ -173,20 +112,8 @@ impl Title {
         }
     }
 
-    pub fn from_watch(id: &str, item: &Item) -> Self {
-        let sub = item.sub.as_deref().unwrap_or_default();
-        let (meta, overview) = sub.split_once('\n').unwrap_or((sub, ""));
-        Self {
-            id: id.into(),
-            name: item.title.clone(),
-            meta: meta.into(),
-            overview: overview.into(),
-            ..Self::default()
-        }
-    }
-
-    pub fn played(&self) -> bool {
-        self.played
+    pub fn genres(&self) -> &[String] {
+        &self.genres
     }
 }
 
@@ -276,49 +203,6 @@ fn meta(years: String, minutes: i64, rating: Option<f64>, age: &str, genres: &[S
     .join("   ·   ")
 }
 
-/// A film or show of a Plex section (`/library/sections/<key>/all`).
-pub(crate) fn plex_title(o: &Value) -> Option<Title> {
-    let s = |k: &str| o[k].as_str().filter(|s| !s.is_empty()).map(String::from);
-    let show = o["type"] == "show";
-    let num = |k: &str| o[k].as_f64().unwrap_or(0.0);
-    let id = s("ratingKey").or_else(|| o["ratingKey"].as_u64().map(|n| n.to_string()))?;
-    let name = s("title")?;
-    let genres: Vec<String> = o["Genre"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|g| Some(g["tag"].as_str()?.to_string()))
-        .collect();
-    let rating = o["audienceRating"].as_f64().or_else(|| o["rating"].as_f64());
-    let year = o["year"].as_i64().map(|y| y.to_string()).unwrap_or_default();
-    let minutes = if show { 0 } else { num("duration") as i64 / 60_000 };
-    let played = if show {
-        num("leafCount") > 0.0 && num("viewedLeafCount") >= num("leafCount")
-    } else {
-        num("viewCount") > 0.0
-    };
-    Some(Title {
-        sort: s("titleSort").unwrap_or_else(|| name.clone()).to_lowercase(),
-        added: format!("{:012}", num("addedAt") as u64),
-        meta: meta(year, minutes, rating, &s("contentRating").unwrap_or_default(), &genres),
-        overview: s("summary").unwrap_or_default(),
-        progress: if show || num("duration") <= 0.0 {
-            0.0
-        } else {
-            (num("viewOffset") / num("duration")).clamp(0.0, 1.0) as f32
-        },
-        played,
-        rating: rating.unwrap_or(0.0) as f32,
-        genres,
-        poster: s("thumb"),
-        backdrop: s("art"),
-        key: tmdb_key(o),
-        lampa_card: None,
-        id,
-        name,
-    })
-}
-
 fn cache(root: &str, pre: &str, name: &str) -> String {
     format!("{root}{DIR}/cache/{pre}-{name}.json")
 }
@@ -336,19 +220,16 @@ pub fn cached_views(root: &str, pre: &str) -> Vec<View> {
         .into_iter()
         .flatten()
         .filter_map(|v| {
+            let mut name = v["name"].as_str()?.to_string();
+            if pre == LAMPA && name == "Lampa" {
+                name = crate::lampa::VIEW_NAME.into();
+            }
             Some(View {
                 id: v["id"].as_str()?.into(),
-                name: v["name"].as_str()?.into(),
+                name,
                 server: v["server"].as_str().unwrap_or_default().into(),
                 server_name: v["serverName"].as_str().unwrap_or_default().into(),
-                src: match (v["base"].as_str(), v["token"].as_str()) {
-                    (Some(base), Some(token)) => Source::Plex {
-                        base: base.into(),
-                        token: token.into(),
-                    },
-                    _ if pre == LAMPA => Source::Lampa,
-                    _ => Source::None,
-                },
+                src: if pre == LAMPA { Source::Lampa } else { Source::None },
             })
         })
         .collect()
@@ -390,12 +271,7 @@ pub(crate) fn save_views(root: &str, pre: &str, views: &[View]) -> Result<(), St
     std::fs::create_dir_all(format!("{root}{DIR}/cache")).map_err(|e| e.to_string())?;
     let v: Vec<Value> = views
         .iter()
-        .map(|v| match &v.src {
-            Source::Plex { base, token } => {
-                json!({ "id": v.id, "name": v.name, "server": v.server, "serverName": v.server_name, "base": base, "token": token })
-            }
-            _ => json!({ "id": v.id, "name": v.name, "server": v.server }),
-        })
+        .map(|v| json!({ "id": v.id, "name": v.name, "server": v.server }))
         .collect();
     crate::data::write_private(&cache(root, pre, "views"), Value::from(v).to_string().as_bytes())
         .map_err(|e| e.to_string())
@@ -466,21 +342,10 @@ pub(crate) fn prune(root: &str, pre: &str, keep: &HashSet<String>) {
     }
 }
 
-pub(crate) fn plex_cache_id(server: &str, id: &str) -> String {
-    let server: String = server.chars().filter(char::is_ascii_alphanumeric).collect();
-    format!("{server}_{id}")
-}
-
-/// A film's or series' TMDB id as `tmdbm603` or `tmdbtv1668`, from a Jellyfin item (its `ProviderIds`) or Plex
-/// metadata (its `Guid`s, sent with `includeGuids=1`). Both servers name the same title the same way.
+/// A film's or series' TMDB id as `tmdbm603` or `tmdbtv1668`, from a Jellyfin item (`ProviderIds`).
 pub(crate) fn tmdb_key(o: &Value) -> Option<String> {
-    let (series, id) = if o["Type"].is_string() {
-        (o["Type"] == "Series", o["ProviderIds"]["Tmdb"].as_str()?)
-    } else {
-        let guids = o["Guid"].as_array()?;
-        let id = guids.iter().find_map(|g| g["id"].as_str()?.strip_prefix("tmdb://"))?;
-        (o["type"] == "show", id)
-    };
+    let series = o["Type"] == "Series";
+    let id = o["ProviderIds"]["Tmdb"].as_str()?;
     let kind = if series { "tv" } else { "m" };
     (!id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())).then(|| format!("tmdb{kind}{id}"))
 }
@@ -559,7 +424,6 @@ pub fn refresh(root: &str, cfg: &Config, force: bool, send: &dyn Fn(Got) -> bool
         }
     }
     prune(root, JELLYFIN, &keep);
-    crate::detail::prune_pictures(root);
     mark_refreshed(root, JELLYFIN)?;
     send(Got::Refreshed);
     Ok(())
@@ -632,16 +496,36 @@ impl Line {
 }
 
 /// The rows and grid of a library, as indices into `titles` (the grid sorted by name or by date added).
-fn lines(titles: &[Title], by_name: bool) -> Vec<Line> {
+/// For Lampa Favorites (`is_lampa`), only non-empty favorite category shelves are shown, sorted newest first.
+fn lines(titles: &[Title], by_name: bool, is_lampa: bool) -> Vec<Line> {
     let mut out = vec![];
     let all: Vec<usize> = (0..titles.len()).collect();
+    let mut newest = all.clone();
+    newest.sort_by(|a, b| titles[*b].added.cmp(&titles[*a].added));
+    if is_lampa {
+        for (_, label) in crate::lampa::FAVORITE_CATEGORIES {
+            let mut shelf: Vec<usize> = newest
+                .iter()
+                .copied()
+                .filter(|&i| titles[i].genres.iter().any(|g| g == label))
+                .collect();
+            shelf.truncate(ROW_MAX);
+            if !shelf.is_empty() {
+                out.push(Line::new(Some(label.to_string()), shelf, false));
+            }
+        }
+        let mut top = 0.0;
+        for l in &mut out {
+            l.top = top;
+            top += l.height();
+        }
+        return out;
+    }
     let pick = |mut v: Vec<usize>, key: &dyn Fn(&Title) -> f32| {
         v.sort_by(|a, b| key(&titles[*b]).total_cmp(&key(&titles[*a])));
         v.truncate(ROW_MAX);
         v
     };
-    let mut newest = all.clone();
-    newest.sort_by(|a, b| titles[*b].added.cmp(&titles[*a].added));
     if titles.len() >= ROWS_FROM {
         let going: Vec<usize> = newest.iter().copied().filter(|i| titles[*i].progress > 0.0).collect();
         let unseen: Vec<usize> = all.iter().copied().filter(|i| !titles[*i].played).collect();
@@ -701,7 +585,6 @@ fn lines(titles: &[Title], by_name: bool) -> Vec<Line> {
 /// The texts above the rows, for the focused title.
 struct Hero {
     id: String,
-    translation: Option<Translation>,
     title: Option<Tex>,
     meta: Option<Tex>,
     overview: Option<Tex>,
@@ -722,17 +605,23 @@ pub struct Page {
 
 impl Page {
     pub fn new(g: &Gfx, pre: &'static str, src: Source, titles: Vec<Title>, by_name: bool) -> Page {
+        let is_lampa = pre == LAMPA;
+        let empty_msg = if is_lampa {
+            "В избранном Lampa пока пусто."
+        } else {
+            "Пока пусто. Библиотека появится после ответа сервера."
+        };
         Page {
             pre,
             src,
-            lines: lines(&titles, by_name),
+            lines: lines(&titles, by_name, is_lampa),
             titles,
             cur: 0,
             scroll: 0.0,
             cards: HashMap::new(),
             hero: None,
             hero_a: 0.0,
-            empty: g.text(g.f_menu, "Пока пусто. Библиотека появится после ответа сервера.", 1100),
+            empty: g.text(g.f_menu, empty_msg, 1100),
         }
     }
 
@@ -768,13 +657,24 @@ impl Page {
         &self.titles
     }
 
-    /// Puts the focus on the title `id` (in the grid, where every title is). Gives whether the page has it.
+    /// Puts the focus on the title `id` (in the grid first, else any shelf). Gives whether the page has it.
     pub fn focus_id(&mut self, id: &str) -> bool {
         let titles = &self.titles;
-        let at = self.lines.iter().enumerate().rev().find_map(|(r, l)| {
-            let c = l.idx.iter().position(|i| titles[*i].id == id)?;
-            l.grid.then_some((r, c))
-        });
+        let at = self
+            .lines
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(r, l)| {
+                let c = l.idx.iter().position(|i| titles[*i].id == id)?;
+                l.grid.then_some((r, c))
+            })
+            .or_else(|| {
+                self.lines
+                    .iter()
+                    .enumerate()
+                    .find_map(|(r, l)| Some((r, l.idx.iter().position(|i| titles[*i].id == id)?)))
+            });
         let Some((r, c)) = at else { return false };
         self.cur = r;
         self.lines[r].col = c;
@@ -920,27 +820,19 @@ impl Page {
         anim
     }
 
-    pub fn draw<'a>(&mut self, g: &Gfx, translation: impl Fn(&Title) -> Option<&'a Translation>) {
+    pub fn draw(&mut self, g: &Gfx) {
         let Some(t) = self.title() else {
             g.put(self.empty.as_ref(), MARGIN, ROW_Y, DIM, 1.0);
             return;
         };
-        let text = translation(t);
-        if self
-            .hero
-            .as_ref()
-            .is_none_or(|h| h.id != t.id || h.translation.as_ref() != text)
-        {
-            let name = text.and_then(|text| text.name.as_deref()).unwrap_or(&t.name);
-            let overview = text.and_then(|text| text.overview.as_deref()).unwrap_or(&t.overview);
+        if self.hero.as_ref().is_none_or(|h| h.id != t.id) {
             let hero = Hero {
                 id: t.id.clone(),
-                translation: text.cloned(),
-                title: g.text(g.f_hero, &clip(name, 36), 0),
+                title: g.text(g.f_hero, &clip(&t.name, 36), 0),
                 meta: g.text(g.f_sub, &t.meta, 0).filter(|_| !t.meta.is_empty()),
                 overview: g
-                    .text(g.f_sub, &clip(overview, 260), 1000)
-                    .filter(|_| !overview.is_empty()),
+                    .text(g.f_sub, &clip(&t.overview, 260), 1000)
+                    .filter(|_| !t.overview.is_empty()),
             };
             self.hero_a = if self.hero.as_ref().is_some_and(|h| h.id != hero.id) {
                 0.0
@@ -988,10 +880,10 @@ impl Page {
                     continue;
                 }
                 let t = &self.titles[i];
-                let name = translation(t).and_then(|text| text.name.as_deref()).unwrap_or(&t.name);
+                let name = &t.name;
                 let label = || g.text(g.f_label, &clip(name, 40), CARD.0 as u32 - 24);
                 let it = self.cards.entry((r, c)).or_insert_with(|| {
-                    let mut it = Item::new(format!("jf:{}", t.id), String::new(), Kind::Watch, Some(name.into()));
+                    let mut it = Item::new(format!("lib:{}", t.id), String::new(), Kind::Watch, Some(name.into()));
                     it.icons.extend(Self::path(self.pre, t, false));
                     it.cover = true;
                     it.progress = t.progress;
@@ -999,7 +891,7 @@ impl Page {
                     it.label = label();
                     it
                 });
-                if it.title != name {
+                if it.title != *name {
                     it.title = name.into();
                     it.label = label();
                 }
@@ -1048,14 +940,12 @@ mod tests {
         assert_eq!(t.key, None);
         let film = json!({ "Id": "1", "Name": "F", "Type": "Movie", "ProviderIds": { "Tmdb": "603" } });
         assert_eq!(title(&film).unwrap().key.as_deref(), Some("tmdbm603"));
-        let show = json!({ "ratingKey": "9", "title": "S", "type": "show", "Guid": [{ "id": "tmdb://1668" }] });
-        assert_eq!(plex_title(&show).unwrap().key.as_deref(), Some("tmdbtv1668"));
-        let p = |key: Option<&str>| title_pic("plib", 'b', "9", key, "/art/123456789");
+        let p = |key: Option<&str>| title_pic("lib", 'b', "9", key, "/art/123456789");
         assert_eq!(
             p(Some("tmdbtv1668")).unwrap(),
             format!("{DIR}/cache/t-b-tmdbtv1668.img")
         );
-        assert_eq!(p(None).unwrap(), format!("{DIR}/cache/plib-b-9-23456789.img"));
+        assert_eq!(p(None).unwrap(), format!("{DIR}/cache/lib-b-9-23456789.img"));
 
         // A refresh that brings a new poster deletes the shared one, so it is fetched again; the backdrop stays.
         let root = std::env::temp_dir().join(format!("tvl-lib-{}", std::process::id()));
@@ -1088,14 +978,8 @@ mod tests {
         mark_refreshed(root, JELLYFIN).unwrap();
         prune(root, JELLYFIN, &HashSet::new());
         assert!(last_refresh(root, JELLYFIN).is_some());
-        assert!(last_refresh(root, PLEX).is_none());
+        assert!(last_refresh(root, LAMPA).is_none());
         std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn plex_detail_keys_are_scoped_to_the_server() {
-        assert_ne!(plex_cache_id("first", "7"), plex_cache_id("second", "7"));
-        assert_eq!(plex_cache_id("../server", "7"), "server_7");
     }
 
     fn t(i: usize, genres: &[&str], played: bool) -> Title {
@@ -1121,7 +1005,7 @@ mod tests {
         Page {
             pre: JELLYFIN,
             src: Source::None,
-            lines: lines(&titles, true),
+            lines: lines(&titles, true, false),
             titles,
             cur: 0,
             scroll: 0.0,
@@ -1133,43 +1017,20 @@ mod tests {
     }
 
     #[test]
-    fn titles_from_plex() {
-        let movie = json!({ "ratingKey": "42", "type": "movie", "title": "A Film", "titleSort": "Film, A",
-            "year": 2019, "duration": 7_920_000, "viewOffset": 1_980_000, "audienceRating": 7.84,
-            "contentRating": "PG-13", "addedAt": 1_700_000_000u64, "summary": "About it.",
-            "Genre": [{ "tag": "Drama" }, { "tag": "War" }],
-            "thumb": "/library/metadata/42/thumb/1712345678", "art": "/library/metadata/42/art/1712345678" });
-        let t = plex_title(&movie).unwrap();
-        assert_eq!(
-            t.meta,
-            "2019   ·   2 ч 12 мин   ·   7.8/10   ·   PG-13   ·   Drama, War"
-        );
-        assert_eq!(
-            (t.id.as_str(), t.sort.as_str(), t.progress, t.played),
-            ("42", "film, a", 0.25, false)
-        );
-        assert_eq!(t.added, "001700000000");
-        assert_eq!(
-            Page::path(PLEX, &t, true).unwrap(),
-            format!("{DIR}/cache/plib-b-42-12345678.img")
-        );
-        let src = Source::Plex {
-            base: "http://10.0.0.2:32400".into(),
-            token: "tok".into(),
-        };
-        assert_eq!(
-            src.url(&t.id, false, t.poster.as_deref().unwrap()).unwrap(),
-            "http://10.0.0.2:32400/photo/:/transcode?width=300&height=450&minSize=1&upscale=1\
-             &url=%2Flibrary%2Fmetadata%2F42%2Fthumb%2F1712345678&X-Plex-Token=tok"
-        );
-        assert_eq!(Source::None.url("42", false, "x"), None);
-        let show = json!({ "ratingKey": 7, "type": "show", "title": "A Show", "year": 2008,
-            "leafCount": 10, "viewedLeafCount": 10, "duration": 1_800_000 });
-        let t = plex_title(&show).unwrap();
-        assert_eq!(
-            (t.id.as_str(), t.meta.as_str(), t.played, t.poster),
-            ("7", "2008", true, None)
-        );
+    fn lampa_favorites_groups_only_non_empty_categories_newest_first() {
+        let mut a = t(1, &["Закладки", "История"], false);
+        a.added = "200".into();
+        let mut b = t(2, &["Понравилось"], false);
+        b.added = "300".into();
+        let mut c = t(3, &["Закладки"], false);
+        c.added = "400".into();
+        let d = t(4, &["История"], false);
+        let l = lines(&[a, b, c, d], true, true);
+        let heads: Vec<_> = l.iter().filter_map(|row| row.head.as_deref()).collect();
+        assert_eq!(heads, ["Закладки", "Понравилось"]);
+        assert_eq!(l[0].idx, [2, 0]);
+        assert_eq!(l[1].idx, [1]);
+        assert!(l.iter().all(|row| !row.grid));
     }
 
     #[test]

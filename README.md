@@ -15,7 +15,7 @@ https://raw.githubusercontent.com/vlad-sumkin/tvlauncher/feed/repo.json
 ```
 
 ## Скрипт-мост для Lampa
-Для открытия карточек из лаунчера напрямую в `lampa.tv` подключите [lampa-bridge.js](docs/lampa-bridge.js) в приложения `Lampa`.
+Для открытия карточек из лаунчера напрямую в `lampa.tv` подключите [lampa-bridge.js](https://github.com/vlad-sumkin/tvlauncher-lite/raw/refs/heads/main/docs/lampa-bridge.js) в приложения `Lampa`.
 
 ## Лицензия
 GPL-3.0-or-later, см. [LICENSE](LICENSE).

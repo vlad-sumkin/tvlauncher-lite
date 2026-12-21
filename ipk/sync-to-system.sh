@@ -23,7 +23,7 @@ for f in takeover.sh boot.sh debloat.sh; do
     fi
 done
 
-rm -rf "$DEST/lib" "$DEST/hbr"
+rm -rf "${DEST:?}/lib" "${DEST:?}/hbr"
 
 if [ -f "$PAYLOAD/VERSION" ]; then
     cp "$PAYLOAD/VERSION" "$DEST/.ipk-version"

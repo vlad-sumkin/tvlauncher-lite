@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-SRC_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+SRC_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 PAYLOAD="$SRC_DIR/payload"
 DEST="/media/developer/tvlauncher"
 

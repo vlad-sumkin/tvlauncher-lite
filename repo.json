@@ -1,0 +1,34 @@
+{
+  "paging": {
+    "page": 1,
+    "count": 1,
+    "maxPage": 1,
+    "itemsTotal": 1
+  },
+  "packages": [
+    {
+      "id": "io.github.vladsumkin.tvlauncher",
+      "title": "TVLauncher",
+      "iconUri": "https://github.com/vlad-sumkin/tvlauncher/releases/download/v0.8.0/largeIcon.png",
+      "manifestUrl": "https://github.com/vlad-sumkin/tvlauncher/releases/download/v0.8.0/io.github.vladsumkin.tvlauncher.manifest.json",
+      "manifest": {
+        "id": "io.github.vladsumkin.tvlauncher",
+        "version": "0.8.0",
+        "type": "web",
+        "title": "TVLauncher",
+        "appDescription": "Русскоязычный Android TV-лаунчер для LG webOS с поддержкой Bolli YouTube, Litefin и Lampa (CUB).",
+        "iconUri": "https://github.com/vlad-sumkin/tvlauncher/releases/download/v0.8.0/largeIcon.png",
+        "sourceUrl": "https://github.com/vlad-sumkin/tvlauncher",
+        "rootRequired": true,
+        "ipkUrl": "https://github.com/vlad-sumkin/tvlauncher/releases/download/v0.8.0/io.github.vladsumkin.tvlauncher_0.8.0_arm.ipk",
+        "ipkHash": {
+          "sha256": "bcf2ad7b9a20191f2cc9abd80e9a8f6f909f85fe93d66533dbf5922bef8d0a60"
+        }
+      },
+      "shortDescription": "Русскоязычный Android TV-лаунчер (YouTube, Litefin, Lampa)",
+      "fullDescriptionUrl": "https://github.com/vlad-sumkin/tvlauncher#readme",
+      "category": "System",
+      "rootRequired": true
+    }
+  ]
+}

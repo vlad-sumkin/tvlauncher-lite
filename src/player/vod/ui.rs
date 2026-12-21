@@ -2202,13 +2202,13 @@ mod tests {
         assert_eq!(
             names,
             [
-                "Off",
-                "English",
+                "Выкл.",
+                "Английский",
                 "Full",
-                "SDH",
+                "SDH · English SDH",
                 "Forced",
                 "Signs & Songs",
-                "French",
+                "Французский",
                 "Full"
             ]
         );

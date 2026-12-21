@@ -2924,12 +2924,15 @@ mod tests {
         let s = &i.streams;
         assert_eq!((s.res.as_str(), s.range.as_str()), ("4K", "Dolby Vision"));
         assert_eq!(s.sound, "Dolby Digital+ Atmos 5.1");
-        assert_eq!(s.original, "English");
+        assert_eq!(s.original, "Английский");
         assert_eq!(
             s.audio,
-            ["English (Dolby Digital+ Atmos 5.1)", "English (Dolby Digital Stereo)"]
+            [
+                "Английский (Dolby Digital+ Atmos 5.1)",
+                "Английский (Dolby Digital Stereo)"
+            ]
         );
-        assert_eq!(s.subs, ["English", "French"]);
+        assert_eq!(s.subs, ["Английский", "Французский"]);
         assert_eq!(s.access, ["SDH", "AD"]);
         assert_eq!(
             (i.resume_s, i.played, i.series, i.logo.as_deref()),
@@ -3024,7 +3027,7 @@ mod tests {
         assert_eq!((seasons[0].eps.len(), next), (2, (0, 1)));
         assert_eq!(info.related[0].id, "r1");
         assert_eq!(info.related[0].key.as_deref(), Some("tmdbm7"), "kept by the trim");
-        assert_eq!(info.streams.audio, ["French (AAC Stereo)"]);
+        assert_eq!(info.streams.audio, ["Французский (AAC Stereo)"]);
         assert_eq!(parse(b, &json!({ "item": { "Type": "BoxSet" } })), Got::Elsewhere);
 
         let root = std::env::temp_dir().join(format!("tvl-page-{}", std::process::id()));

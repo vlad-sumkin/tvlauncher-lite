@@ -1033,7 +1033,7 @@ mod tests {
         let t = title(&movie).unwrap();
         assert_eq!(
             t.meta,
-            "2019   ·   2 h 12 min   ·   7.8/10   ·   PG-13   ·   Drama, Thriller, Crime"
+            "2019   ·   2 ч 12 мин   ·   7.8/10   ·   PG-13   ·   Drama, Thriller, Crime"
         );
         assert_eq!((t.sort.as_str(), t.progress), ("film, a", 0.25));
         assert_eq!(
@@ -1142,7 +1142,7 @@ mod tests {
         let t = plex_title(&movie).unwrap();
         assert_eq!(
             t.meta,
-            "2019   ·   2 h 12 min   ·   7.8/10   ·   PG-13   ·   Drama, War"
+            "2019   ·   2 ч 12 мин   ·   7.8/10   ·   PG-13   ·   Drama, War"
         );
         assert_eq!(
             (t.id.as_str(), t.sort.as_str(), t.progress, t.played),
@@ -1182,12 +1182,12 @@ mod tests {
         assert_eq!(
             heads,
             [
-                "Continue watching",
-                "Recently added",
-                "Unwatched",
+                "Продолжить просмотр",
+                "Недавно добавленные",
+                "Непросмотренные",
                 "Comedy",
                 "Drama",
-                "All, A to Z"
+                "Все, по алфавиту"
             ]
         );
         assert_eq!(p.lines[0].idx, [5]);

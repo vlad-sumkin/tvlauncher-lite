@@ -2215,7 +2215,7 @@ mod tests {
         assert!(rows[2].3, "the current track is marked");
         assert_eq!(rows[2].1.as_deref(), Some("SRT"));
         assert!(matches!(rows[1].2, Pick::Line), "a language is a heading");
-        assert_eq!(subs[0].describe(), "French · Full");
+        assert_eq!(subs[0].describe(), "Французский · Full");
     }
 
     #[test]

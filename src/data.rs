@@ -22,8 +22,6 @@ pub fn write_private(path: &str, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::rename(tmp, path)
 }
 
-pub const FOCUS_FILE: &str = "/tmp/tvlauncher-focus";
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     App,
@@ -249,8 +247,6 @@ impl Luna {
         if !self.root.is_empty() {
             return;
         }
-        // The app manager starts Home afresh on the Home key, so the focus survives in a file.
-        let _ = std::fs::write(FOCUS_FILE, &it.key);
         let close = it.restart.then(|| json!({ "id": it.id }).to_string());
         let req = req.to_string();
         std::thread::spawn(move || {

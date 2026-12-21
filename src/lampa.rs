@@ -19,6 +19,8 @@ use std::sync::Arc;
 pub const DEFAULT_APP: &str = "lampa.tv";
 pub const VIEW_ID: &str = "lampa";
 pub const VIEW_NAME: &str = "Избранное";
+pub const TRENDS_VIEW_ID: &str = "lampa-trends";
+pub const TRENDS_VIEW_NAME: &str = "Тренды / Новинки";
 /// Lampa favorites categories shown as shelves on the Favorites tab (watch history is excluded).
 pub const FAVORITE_CATEGORIES: [(&str, &str); 8] = [
     ("book", "Закладки"),
@@ -30,7 +32,16 @@ pub const FAVORITE_CATEGORIES: [(&str, &str); 8] = [
     ("viewed", "Просмотрено"),
     ("thrown", "Брошено"),
 ];
+/// Keyless CUB catalog shelves for the Trends / New Releases tab.
+pub const TREND_CATEGORIES: [(&str, &str); 5] = [
+    ("?cat=movie&sort=now_playing&language=ru&page=1", "Фильмы в тренде"),
+    ("?cat=tv&sort=now_playing&language=ru&page=1", "Сериалы в тренде"),
+    ("?cat=movie&sort=now&language=ru&page=1", "Новинки кино"),
+    ("?cat=tv&sort=now&language=ru&page=1", "Новые сериалы"),
+    ("top/fire/movie?language=ru&page=1", "Популярное"),
+];
 const MIRRORS: [&str; 3] = ["cub.best", "cub.black", "cubnotrip.top"];
+const TMDB_CATALOG_MIRRORS: [&str; 4] = ["cub.best", "cub.black", "cubnotrip.top", "cub.red"];
 const IMG_MIRRORS: [&str; 3] = [
     "https://imagetmdb.com/t/p/",
     "https://image.tmdb.org/t/p/",
@@ -39,7 +50,7 @@ const IMG_MIRRORS: [&str; 3] = [
 const UA: &str = "Mozilla/5.0 (SmartTV; webOS) tvlauncher";
 const MAX_ITEMS: usize = 15;
 const MIN_AGE: u64 = 30;
-const CACHE_VERSION: u64 = 3;
+const CACHE_VERSION: u64 = 4;
 
 /// `<DIR>/lampa.json` (mode 600): CUB domain, auth token and profile id.
 #[derive(Clone, Default, Debug)]
@@ -122,6 +133,28 @@ impl Config {
                 }
                 Ok(r) => last = format!("{d}: HTTP {}", r.status),
                 Err(e) => last = format!("{d}: {e}"),
+            }
+        }
+        Err(last)
+    }
+
+    /// Keyless CUB catalog fetch (`https://tmdb.<domain>/...`) for Trends / New Releases.
+    fn get_catalog(&self, path: &str) -> Result<Value, String> {
+        let mut last = String::new();
+        let mut domains = vec![self.domain.as_str()];
+        for m in TMDB_CATALOG_MIRRORS {
+            if !domains.contains(&m) {
+                domains.push(m);
+            }
+        }
+        for d in domains {
+            let url = format!("https://tmdb.{d}/{path}");
+            match net::curl(&url, UA, &[], None, 12) {
+                Ok(r) if r.status < 400 => {
+                    return serde_json::from_slice(&r.body).map_err(|e| format!("not JSON: {e}"));
+                }
+                Ok(r) => last = format!("tmdb.{d}: HTTP {}", r.status),
+                Err(e) => last = format!("tmdb.{d}: {e}"),
             }
         }
         Err(last)
@@ -618,6 +651,22 @@ fn make_tile(id: String, method: String, title: String, label: &str, card: Value
     }
 }
 
+fn format_watch_date(ms: u64) -> Option<String> {
+    if ms == 0 {
+        return None;
+    }
+    const MONTHS: [&str; 12] = [
+        "янв.", "фев.", "мар.", "апр.", "мая", "июн.", "июл.", "авг.", "сен.", "окт.", "ноя.", "дек.",
+    ];
+    let secs = (ms / 1000) as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&secs, &mut tm) }.is_null() {
+        return None;
+    }
+    let month = MONTHS.get(tm.tm_mon as usize)?;
+    Some(format!("{} {month}", tm.tm_mday))
+}
+
 fn history_episode_note(item: &Value) -> Option<String> {
     let pair = |obj: &Value| match (obj["season"].as_u64(), obj["episode"].as_u64()) {
         (Some(s), Some(e)) if s > 0 && e > 0 => Some(format!("С{s} · Э{e}")),
@@ -654,7 +703,12 @@ fn parse_watch_history(v: &Value) -> Vec<Tile> {
             let method = card_method(&card).to_string();
             let id = card_id(&card)?;
             let title = card_title(&card, &method);
-            let note = history_episode_note(item).unwrap_or_else(|| "История".into());
+            let note = [history_episode_note(item), format_watch_date(watched_at)]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let note = if note.is_empty() { "История".into() } else { note };
             Some((watched_at, pos, id, method, title, note, card))
         })
         .collect();
@@ -921,24 +975,144 @@ pub fn spawn(root: String, cfg: Config, wake: u32) -> (Sender<bool>, Receiver<Op
     (req_tx, res_rx)
 }
 
+fn parse_trend_results(shelves: &[(&str, Value)]) -> Vec<Title> {
+    let mut order: Vec<String> = vec![];
+    let mut by_key: HashMap<String, (usize, String, String, String, Value, Vec<String>)> = HashMap::new();
+    for (label, json) in shelves {
+        let is_tv_shelf = label.to_lowercase().contains("сериал");
+        for (rank, raw_card) in json["results"].as_array().into_iter().flatten().enumerate() {
+            let fallback_method = if is_tv_shelf { Some("tv") } else { Some("movie") };
+            let Some(card) = clean_card_value(raw_card, fallback_method, None, None, None) else {
+                continue;
+            };
+            let method = card_method(&card).to_string();
+            let Some(id) = card_id(&card) else { continue };
+            let title = card_title(&card, &method);
+            let key = format!("{method}:{id}");
+            let score = 999_999usize.saturating_sub(rank);
+            let entry = by_key.entry(key.clone()).or_insert_with(|| {
+                order.push(key);
+                (score, id, method, title, card, vec![])
+            });
+            if score > entry.0 {
+                entry.0 = score;
+            }
+            if !entry.5.iter().any(|g| g == label) {
+                entry.5.push((*label).to_string());
+            }
+        }
+    }
+    order
+        .into_iter()
+        .filter_map(|k| by_key.remove(&k))
+        .map(|(score, id, method, title, card, mut genres)| {
+            genres.sort_by_key(|g| {
+                TREND_CATEGORIES
+                    .iter()
+                    .position(|(_, label)| label == g)
+                    .unwrap_or(usize::MAX)
+            });
+            let year = card["release_date"]
+                .as_str()
+                .or_else(|| card["first_air_date"].as_str())
+                .and_then(|d| d.get(..4))
+                .unwrap_or_default()
+                .to_string();
+            let rating = card["vote_average"].as_f64().unwrap_or(0.0);
+            let mut parts = vec![];
+            if !year.is_empty() {
+                parts.push(year);
+            }
+            if rating > 0.0 {
+                parts.push(format!("{rating:.1}/10"));
+            }
+            if !genres.is_empty() {
+                parts.push(genres.iter().take(2).cloned().collect::<Vec<_>>().join(", "));
+            }
+            let poster = card["poster_path"].as_str().filter(|s| !s.is_empty()).map(String::from);
+            let backdrop = card["backdrop_path"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let tmdb_key = id
+                .bytes()
+                .all(|x| x.is_ascii_digit())
+                .then(|| format!("tmdb{}{}", if method == "tv" { "tv" } else { "m" }, id));
+            Title::from_lampa(
+                format!("{method}:{id}"),
+                title,
+                format!("{score:06}"),
+                parts.join("   ·   "),
+                card["overview"].as_str().unwrap_or_default().to_string(),
+                0.0,
+                false,
+                rating as f32,
+                genres,
+                poster,
+                backdrop,
+                tmdb_key,
+                card,
+            )
+        })
+        .collect()
+}
+
+fn fetch_trends(cfg: &Config) -> Vec<Title> {
+    let mut shelves = vec![];
+    for (path, label) in TREND_CATEGORIES {
+        match cfg.get_catalog(path) {
+            Ok(v) => shelves.push((label, v)),
+            Err(e) => crate::sdl::log(&format!("lampa trends ({label}): {e}")),
+        }
+    }
+    parse_trend_results(&shelves)
+}
+
 /// Library tab loader matching `library::spawn`.
 pub fn libraries(root: &str, cfg: &Config, force: bool, send: &dyn Fn(Got) -> bool) -> Result<(), String> {
-    if !force && library::fresh(root, LAMPA) {
+    let has_trends = library::cached_views(root, LAMPA)
+        .iter()
+        .any(|v| v.id == TRENDS_VIEW_ID)
+        && !library::cached_titles(root, LAMPA, TRENDS_VIEW_ID).is_empty();
+    if !force && library::fresh(root, LAMPA) && has_trends {
         return Ok(());
     }
-    let dump = cfg.get("bookmarks/dump")?;
-    let bookmarks = parse_bookmarks(&dump);
-    let lib_titles = build_library(&bookmarks);
-    let view = View {
-        id: VIEW_ID.into(),
-        name: VIEW_NAME.into(),
-        server: String::new(),
+    let views = vec![
+        View {
+            id: VIEW_ID.into(),
+            name: VIEW_NAME.into(),
+            server: String::new(),
+        },
+        View {
+            id: TRENDS_VIEW_ID.into(),
+            name: TRENDS_VIEW_NAME.into(),
+            server: String::new(),
+        },
+    ];
+    let fav_res = cfg
+        .get("bookmarks/dump")
+        .map(|dump| build_library(&parse_bookmarks(&dump)));
+    let mut trend_titles = fetch_trends(cfg);
+    if trend_titles.is_empty() {
+        trend_titles = library::cached_titles(root, LAMPA, TRENDS_VIEW_ID);
+    }
+    let fav_titles = match fav_res {
+        Ok(list) => list,
+        Err(e) => {
+            if trend_titles.is_empty() {
+                return Err(e);
+            }
+            crate::sdl::log(&format!("lampa favorites: {e}"));
+            library::cached_titles(root, LAMPA, VIEW_ID)
+        }
     };
-    library::save_views(root, LAMPA, std::slice::from_ref(&view))?;
-    library::save_titles(root, LAMPA, VIEW_ID, &lib_titles)?;
+    library::save_views(root, LAMPA, &views)?;
+    library::save_titles(root, LAMPA, VIEW_ID, &fav_titles)?;
+    library::save_titles(root, LAMPA, TRENDS_VIEW_ID, &trend_titles)?;
     library::mark_refreshed(root, LAMPA)?;
-    let _ = send(Got::Views(vec![view]));
-    let _ = send(Got::Titles(VIEW_ID.into(), lib_titles, library::Source::Lampa));
+    let _ = send(Got::Views(views));
+    let _ = send(Got::Titles(VIEW_ID.into(), fav_titles, library::Source::Lampa));
+    let _ = send(Got::Titles(TRENDS_VIEW_ID.into(), trend_titles, library::Source::Lampa));
     let _ = send(Got::Refreshed);
     Ok(())
 }
@@ -1052,6 +1226,60 @@ mod tests {
         assert_eq!(tiles.len(), 15);
         assert_eq!(tiles[0].id, "619");
         assert!(tiles.iter().all(|t| !["1", "2", "3"].contains(&t.id.as_str())));
+    }
+
+    #[test]
+    fn watch_date_and_trends_parsing() {
+        let date = format_watch_date(1_797_599_208_377).unwrap();
+        assert!(date.contains("дек."), "unexpected date: {date}");
+        let hist = parse_watch_history(&json!({
+            "history": [{
+                "card_id": "tv_275593",
+                "card_type": "tv",
+                "watched_at": 1_797_599_208_377u64,
+                "card": { "id": 275593, "name": "Мисс Инкогнито", "first_air_date": "2025-09-01" }
+            }]
+        }));
+        assert!(hist[0].sub.contains("дек."));
+        assert!(hist[0].sub.contains("2025"));
+
+        let shelves = vec![
+            (
+                "Фильмы в тренде",
+                json!({
+                    "results": [
+                        { "id": 100, "title": "Первый", "release_date": "2026-12-01", "vote_average": 7.5, "poster_path": "/p1.jpg", "backdrop_path": "/b1.jpg" },
+                        { "id": 101, "title": "Второй", "release_date": "2026-11-01", "vote_average": 8.0 }
+                    ]
+                }),
+            ),
+            (
+                "Сериалы в тренде",
+                json!({
+                    "results": [
+                        { "id": 200, "name": "Сериал", "first_air_date": "2026-10-01" }
+                    ]
+                }),
+            ),
+            (
+                "Популярное",
+                json!({
+                    "results": [
+                        { "id": 101, "title": "Второй", "release_date": "2026-11-01" }
+                    ]
+                }),
+            ),
+        ];
+        let titles = parse_trend_results(&shelves);
+        assert_eq!(titles.len(), 3);
+        let first = titles.iter().find(|t| t.id == "movie:100").unwrap();
+        assert_eq!(first.key.as_deref(), Some("tmdbm100"));
+        assert_eq!(first.genres(), &["Фильмы в тренде".to_string()]);
+        let dup = titles.iter().find(|t| t.id == "movie:101").unwrap();
+        assert_eq!(dup.genres(), &["Фильмы в тренде".to_string(), "Популярное".to_string()]);
+        let tv = titles.iter().find(|t| t.id == "tv:200").unwrap();
+        assert_eq!(tv.key.as_deref(), Some("tmdbtv200"));
+        assert_eq!(tv.lampa_card.as_ref().unwrap()["method"], "tv");
     }
 
     #[test]

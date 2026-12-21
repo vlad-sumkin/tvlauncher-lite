@@ -577,6 +577,8 @@ impl App {
                     "Приложения и строки «Продолжить просмотр»."
                 } else if key == lampa::VIEW_ID {
                     "Избранное Lampa (CUB) по категориям."
+                } else if key == lampa::TRENDS_VIEW_ID {
+                    "Тренды и новинки фильмов и сериалов из Lampa (CUB)."
                 } else {
                     "Библиотека на сервере Jellyfin."
                 };
@@ -782,7 +784,7 @@ impl App {
                 let titles = library::cached_titles(&root, pre, &v.id);
                 (
                     v.id.clone(),
-                    library::Page::new(&self.g, pre, src.clone(), titles, by_name),
+                    library::Page::new(&self.g, pre, &v.id, src.clone(), titles, by_name),
                 )
             })
             .collect();
@@ -820,7 +822,7 @@ impl App {
             .or_else(|| old.map(library::Page::source))
             .unwrap_or(library::Source::None);
         let pre = lib.kind.pre();
-        let mut page = library::Page::new(&self.g, pre, src, titles, by_name);
+        let mut page = library::Page::new(&self.g, pre, view, src, titles, by_name);
         if let Some(old) = old {
             page.keep(old);
         }
@@ -1002,19 +1004,21 @@ impl App {
         }
 
         self.hero_key = None;
-        self.refocus(None, self.rows[self.cur_row].col);
-        for r in &mut self.rows {
-            r.col = r.col.min(r.items.len().saturating_sub(1));
-        }
-        self.cur_row = if self.rows[self.cur_row].items.is_empty() {
-            self.first_row()
-        } else {
-            self.cur_row
-        };
-        if self.luna.root.is_empty() {
-            if let Ok(last) = std::fs::read_to_string(data::FOCUS_FILE) {
-                self.refocus(Some(last), 0);
+        if !self.touched {
+            for r in &mut self.rows {
+                r.col = 0;
             }
+            self.cur_row = self.first_row();
+        } else {
+            self.refocus(None, self.rows[self.cur_row].col);
+            for r in &mut self.rows {
+                r.col = r.col.min(r.items.len().saturating_sub(1));
+            }
+            self.cur_row = if self.rows[self.cur_row].items.is_empty() {
+                self.first_row()
+            } else {
+                self.cur_row
+            };
         }
         self.settle();
         self.loaded_at = unsafe { SDL_GetTicks() };
@@ -1127,7 +1131,10 @@ impl App {
         let first = old.is_empty() && !items.is_empty();
         let nothing_above = self.rows[..r].iter().all(|row| row.items.is_empty());
         self.rows[r].items = items;
-        if first && nothing_above && (!self.touched || self.just_signed_in) {
+        if !self.touched && nothing_above && !self.rows[r].items.is_empty() {
+            self.cur_row = r;
+            self.rows[r].col = 0;
+        } else if first && nothing_above && self.just_signed_in {
             self.just_signed_in = false;
             self.cur_row = r;
             self.rows[r].col = 0;
@@ -2567,6 +2574,8 @@ mod tests {
         assert_eq!(step_row(1, 1, &non_empty), (2, false));
         let no_jf = [false, false, true, true, true, true];
         assert_eq!(step_row(2, -1, &no_jf), (2, true));
+        let first_non_empty = non_empty.iter().position(|&x| x).unwrap();
+        assert_eq!(first_non_empty, 1);
     }
 
     #[test]

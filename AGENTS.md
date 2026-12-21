@@ -11,8 +11,8 @@ A standalone lightweight native Rust + SDL2 Russian Home screen for rooted LG we
 - CI (`.github/workflows/build.yml`) runs `cargo fmt --check`, `cargo clippy --release --all-targets -- -D warnings`, `cargo test --release`, `shellcheck`, `early-test.sh`, ARM build (`-Zbuild-std=std,panic_abort`), zero `p15` check, IPK build & verify, GitHub Release upload, and `feed/repo.json` publish to `vlad-sumkin/tvlauncher-lite`.
 
 ## Architecture Notes
-- Home `Продолжить в Lampa` row fetches CUB `history/list?page=1&group=card` (capped at 15 items, strictly sorted by `watched_at` desc, refreshed on focus gain/relaunch), falling back to `history` entries in `bookmarks/dump` only if `history/list` fails or is empty.
-- Lampa Favorites tab (`Избранное`) shows only favorite categories (excludes `history`), sorted newest first.
+- Home opens on the topmost non-empty row at `col = 0` (`Продолжить в Jellyfin` when present). `Продолжить в Lampa` fetches CUB `history/list?page=1&group=card` (capped at 15 items, strictly sorted by `watched_at` desc with localized watch dates, refreshed on focus gain/relaunch), falling back to `history` entries in `bookmarks/dump` only if `history/list` fails or is empty.
+- Lampa Favorites tab (`Избранное`, `lampa`) shows only favorite categories (excludes `history`), sorted newest first; Lampa Trends tab (`Тренды / Новинки`, `lampa-trends`) fetches keyless CUB catalog shelves (`https://tmdb.cub.best/...` with mirror fallback) in ranking order.
 - All cover cards and full-screen backdrops preserve aspect ratio via `gfx::cover_src`. Cover textures are sized to card dimensions (`260×390` portrait, `424×240` landscape).
 - Library tabs keep only visible rows in `Page::cards`, decode at most 2 posters per frame, debounce `lib.pics` fetches by 180 ms while moving focus, fall back across TMDB image mirrors, and bound shared disk cache via `net::prune_shared_cache` (120 posters, 24 backdrops).
 - 30s Home backdrop rotation uses a slow seamless dissolve (`bg_slow = true`) without dipping through `BG`.

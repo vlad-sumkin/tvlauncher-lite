@@ -490,15 +490,27 @@ impl Line {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    Jellyfin,
+    LampaFavorites,
+    LampaTrends,
+}
+
 /// The rows and grid of a library, as indices into `titles` (the grid sorted by name or by date added).
-/// For Lampa Favorites (`is_lampa`), only non-empty favorite category shelves are shown, sorted newest first.
-fn lines(titles: &[Title], by_name: bool, is_lampa: bool) -> Vec<Line> {
+/// For Lampa tabs, only non-empty category shelves are shown without a grid.
+fn lines(titles: &[Title], by_name: bool, layout: Layout) -> Vec<Line> {
     let mut out = vec![];
     let all: Vec<usize> = (0..titles.len()).collect();
     let mut newest = all.clone();
     newest.sort_by(|a, b| titles[*b].added.cmp(&titles[*a].added));
-    if is_lampa {
-        for (_, label) in crate::lampa::FAVORITE_CATEGORIES {
+    if layout != Layout::Jellyfin {
+        let cats: &[(&str, &str)] = if layout == Layout::LampaTrends {
+            &crate::lampa::TREND_CATEGORIES
+        } else {
+            &crate::lampa::FAVORITE_CATEGORIES
+        };
+        for (_, label) in cats {
             let mut shelf: Vec<usize> = newest
                 .iter()
                 .copied()
@@ -506,7 +518,7 @@ fn lines(titles: &[Title], by_name: bool, is_lampa: bool) -> Vec<Line> {
                 .collect();
             shelf.truncate(ROW_MAX);
             if !shelf.is_empty() {
-                out.push(Line::new(Some(label.to_string()), shelf, false));
+                out.push(Line::new(Some((*label).to_string()), shelf, false));
             }
         }
         let mut top = 0.0;
@@ -600,17 +612,23 @@ pub struct Page {
 }
 
 impl Page {
-    pub fn new(g: &Gfx, pre: &'static str, src: Source, titles: Vec<Title>, by_name: bool) -> Page {
-        let is_lampa = pre == LAMPA;
-        let empty_msg = if is_lampa {
-            "В избранном Lampa пока пусто."
+    pub fn new(g: &Gfx, pre: &'static str, view_id: &str, src: Source, titles: Vec<Title>, by_name: bool) -> Page {
+        let layout = if pre == LAMPA && view_id == crate::lampa::TRENDS_VIEW_ID {
+            Layout::LampaTrends
+        } else if pre == LAMPA {
+            Layout::LampaFavorites
         } else {
-            "Пока пусто. Библиотека появится после ответа сервера."
+            Layout::Jellyfin
+        };
+        let empty_msg = match layout {
+            Layout::LampaFavorites => "В избранном Lampa пока пусто.",
+            Layout::LampaTrends => "Тренды и новинки появятся после ответа CUB.",
+            Layout::Jellyfin => "Пока пусто. Библиотека появится после ответа сервера.",
         };
         Page {
             pre,
             src,
-            lines: lines(&titles, by_name, is_lampa),
+            lines: lines(&titles, by_name, layout),
             titles,
             cur: 0,
             scroll: 0.0,
@@ -1016,7 +1034,7 @@ mod tests {
         Page {
             pre: JELLYFIN,
             src: Source::None,
-            lines: lines(&titles, true, false),
+            lines: lines(&titles, true, Layout::Jellyfin),
             titles,
             cur: 0,
             scroll: 0.0,
@@ -1039,10 +1057,10 @@ mod tests {
         let p = Page {
             pre: LAMPA,
             src: Source::None,
-            lines: lines(&titles, true, true),
+            lines: lines(&titles, true, Layout::LampaFavorites),
             titles,
             cur: 1,
-            scroll: lines(&[], true, true).len() as f32,
+            scroll: 0.0,
             cards: HashMap::new(),
             hero: None,
             hero_a: 0.0,
@@ -1057,6 +1075,23 @@ mod tests {
     }
 
     #[test]
+    fn lampa_trends_groups_only_non_empty_shelves_in_rank_order() {
+        let mut a = t(1, &["Фильмы в тренде"], false);
+        a.added = "999990".into();
+        let mut b = t(2, &["Фильмы в тренде", "Популярное"], false);
+        b.added = "999999".into();
+        let mut c = t(3, &["Новые сериалы"], false);
+        c.added = "999995".into();
+        let l = lines(&[a, b, c], true, Layout::LampaTrends);
+        let heads: Vec<_> = l.iter().filter_map(|row| row.head.as_deref()).collect();
+        assert_eq!(heads, ["Фильмы в тренде", "Новые сериалы", "Популярное"]);
+        assert_eq!(l[0].idx, [1, 0]);
+        assert_eq!(l[1].idx, [2]);
+        assert_eq!(l[2].idx, [1]);
+        assert!(l.iter().all(|row| !row.grid));
+    }
+
+    #[test]
     fn lampa_favorites_groups_only_non_empty_categories_newest_first() {
         let mut a = t(1, &["Закладки", "История"], false);
         a.added = "200".into();
@@ -1065,7 +1100,7 @@ mod tests {
         let mut c = t(3, &["Закладки"], false);
         c.added = "400".into();
         let d = t(4, &["История"], false);
-        let l = lines(&[a, b, c, d], true, true);
+        let l = lines(&[a, b, c, d], true, Layout::LampaFavorites);
         let heads: Vec<_> = l.iter().filter_map(|row| row.head.as_deref()).collect();
         assert_eq!(heads, ["Закладки", "Понравилось"]);
         assert_eq!(l[0].idx, [2, 0]);

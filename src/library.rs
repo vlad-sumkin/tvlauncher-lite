@@ -1113,6 +1113,7 @@ mod tests {
             poster: None,
             backdrop: None,
             key: None,
+            lampa_card: None,
         }
     }
 

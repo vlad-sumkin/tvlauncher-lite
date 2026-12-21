@@ -975,13 +975,22 @@ pub fn spawn(root: String, cfg: Config, wake: u32) -> (Sender<bool>, Receiver<Op
     (req_tx, res_rx)
 }
 
+struct TrendEntry {
+    score: usize,
+    id: String,
+    method: String,
+    title: String,
+    card: Value,
+    genres: Vec<String>,
+}
+
 fn parse_trend_results(shelves: &[(&str, Value)]) -> Vec<Title> {
     let mut order: Vec<String> = vec![];
-    let mut by_key: HashMap<String, (usize, String, String, String, Value, Vec<String>)> = HashMap::new();
+    let mut by_key: HashMap<String, TrendEntry> = HashMap::new();
     for (label, json) in shelves {
         let is_tv_shelf = label.to_lowercase().contains("сериал");
         for (rank, raw_card) in json["results"].as_array().into_iter().flatten().enumerate() {
-            let fallback_method = if is_tv_shelf { Some("tv") } else { Some("movie") };
+            let fallback_method = Some(if is_tv_shelf { "tv" } else { "movie" });
             let Some(card) = clean_card_value(raw_card, fallback_method, None, None, None) else {
                 continue;
             };
@@ -992,20 +1001,35 @@ fn parse_trend_results(shelves: &[(&str, Value)]) -> Vec<Title> {
             let score = 999_999usize.saturating_sub(rank);
             let entry = by_key.entry(key.clone()).or_insert_with(|| {
                 order.push(key);
-                (score, id, method, title, card, vec![])
+                TrendEntry {
+                    score,
+                    id,
+                    method,
+                    title,
+                    card,
+                    genres: vec![],
+                }
             });
-            if score > entry.0 {
-                entry.0 = score;
+            if score > entry.score {
+                entry.score = score;
             }
-            if !entry.5.iter().any(|g| g == label) {
-                entry.5.push((*label).to_string());
+            if !entry.genres.iter().any(|g| g == label) {
+                entry.genres.push((*label).to_string());
             }
         }
     }
     order
         .into_iter()
         .filter_map(|k| by_key.remove(&k))
-        .map(|(score, id, method, title, card, mut genres)| {
+        .map(|entry| {
+            let TrendEntry {
+                score,
+                id,
+                method,
+                title,
+                card,
+                mut genres,
+            } = entry;
             genres.sort_by_key(|g| {
                 TREND_CATEGORIES
                     .iter()

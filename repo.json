@@ -22,7 +22,7 @@
         "rootRequired": true,
         "ipkUrl": "https://github.com/vlad-sumkin/tvlauncher/releases/download/v0.8.0/io.github.vladsumkin.tvlauncher_0.8.0_arm.ipk",
         "ipkHash": {
-          "sha256": "bcf2ad7b9a20191f2cc9abd80e9a8f6f909f85fe93d66533dbf5922bef8d0a60"
+          "sha256": "05c7df2f189fc6e31b5737405ac9b83e50883980a554d27f7688c8876c395c81"
         }
       },
       "shortDescription": "Русскоязычный Android TV-лаунчер (YouTube, Litefin, Lampa)",

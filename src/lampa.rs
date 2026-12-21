@@ -827,8 +827,6 @@ fn refresh(root: &str, cfg: &Config, force: bool) -> Result<Option<Vec<Tile>>, S
         id: VIEW_ID.into(),
         name: VIEW_NAME.into(),
         server: String::new(),
-        server_name: "CUB".into(),
-        src: library::Source::Lampa,
     };
     let _ = library::save_views(root, LAMPA, &[view]);
     let _ = library::save_titles(root, LAMPA, VIEW_ID, &lib_titles);
@@ -870,8 +868,6 @@ pub fn libraries(root: &str, cfg: &Config, force: bool, send: &dyn Fn(Got) -> bo
         id: VIEW_ID.into(),
         name: VIEW_NAME.into(),
         server: String::new(),
-        server_name: "CUB".into(),
-        src: library::Source::Lampa,
     };
     library::save_views(root, LAMPA, std::slice::from_ref(&view))?;
     library::save_titles(root, LAMPA, VIEW_ID, &lib_titles)?;
@@ -909,11 +905,6 @@ mod tests {
         let with_bg = tiles.iter().find(|t| t.id == "3").unwrap();
         assert_eq!(with_bg.bg_raw.as_deref(), Some("/b3.jpg"));
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn parses_bookmark_dump_and_builds_lampa_card_params() {

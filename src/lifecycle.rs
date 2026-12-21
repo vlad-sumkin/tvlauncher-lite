@@ -115,17 +115,6 @@ pub fn register(wake: u32) -> bool {
     true
 }
 
-/// Ends the registration. While registered, the Home key is ignored with the launcher in front (seen on the TV);
-/// unregistered, the app manager restarts the launcher, which lands on Home.
-pub fn unregister() {
-    let pid = HOLDER.swap(0, Ordering::SeqCst);
-    if pid > 0 {
-        unsafe { libc::kill(pid, libc::SIGTERM) };
-        log("register: ended");
-    }
-    REGISTERED.store(false, Ordering::SeqCst);
-}
-
 /// Watches the remotes for the Home button. The app manager ignores it while Home is in front, so the launcher hears it
 /// here and starts over as on a relaunch. The devices are only read, never grabbed: the TV still gets every key.
 /// Remotes that pair later are picked up within 30 s.

@@ -24,8 +24,6 @@ pub struct View {
     pub id: String,
     pub name: String,
     pub server: String,
-    pub server_name: String,
-    pub src: Source,
 }
 
 /// Where a library's pictures come from.
@@ -112,6 +110,7 @@ impl Title {
         }
     }
 
+    #[cfg(test)]
     pub fn genres(&self) -> &[String] {
         &self.genres
     }
@@ -228,8 +227,6 @@ pub fn cached_views(root: &str, pre: &str) -> Vec<View> {
                 id: v["id"].as_str()?.into(),
                 name,
                 server: v["server"].as_str().unwrap_or_default().into(),
-                server_name: v["serverName"].as_str().unwrap_or_default().into(),
-                src: if pre == LAMPA { Source::Lampa } else { Source::None },
             })
         })
         .collect()
@@ -391,8 +388,6 @@ pub fn refresh(root: &str, cfg: &Config, force: bool, send: &dyn Fn(Got) -> bool
                 id: o["Id"].as_str()?.into(),
                 name: o["Name"].as_str()?.into(),
                 server: String::new(),
-                server_name: String::new(),
-                src: Source::None,
             };
             Some((view, types(o["CollectionType"].as_str())?))
         })
@@ -700,11 +695,6 @@ impl Page {
         let path = Self::path(self.pre, t, false)?;
         let url = t.poster.as_deref().and_then(|tag| self.src.url(&t.id, false, tag));
         Some((url, path))
-    }
-
-    /// Whether the page lists the title `id`.
-    pub fn has(&self, id: &str) -> bool {
-        self.titles.iter().any(|t| t.id == id)
     }
 
     /// The posters on screen: (line, position in it, title).

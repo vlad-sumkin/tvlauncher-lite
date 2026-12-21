@@ -455,15 +455,6 @@ fn logo_box(s: &Surf) -> Option<(Rect, Color)> {
     ))
 }
 
-/// `src` as ARGB, or None when it is wholly transparent: some servers keep empty logos.
-pub fn visible(src: &Surf) -> Option<Surf> {
-    let (w, h) = src.size();
-    let s = cover(src, w, h, 0)?;
-    let stride = unsafe { (*s.0).pitch as usize / 4 };
-    let px = unsafe { std::slice::from_raw_parts((*s.0).pixels as *const u32, stride * h as usize) };
-    px.iter().any(|p| p >> 24 > 16).then_some(s)
-}
-
 /// Returns a centered aspect-fill source crop rectangle matching `(tw, th)`.
 pub fn cover_src((sw, sh): (i32, i32), tw: i32, th: i32) -> Rect {
     let (cw, ch) = if i64::from(sw) * i64::from(th) > i64::from(sh) * i64::from(tw) {

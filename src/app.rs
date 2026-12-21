@@ -1494,8 +1494,8 @@ impl App {
         let mut tops = [0.0f32; ROW_COUNT];
         let mut n_tops = 0usize;
         let mut at = 0.0;
-        for r in 0..self.rows.len() {
-            if !self.rows[r].items.is_empty() {
+        for (r, row) in self.rows.iter().enumerate() {
+            if !row.items.is_empty() {
                 tops[n_tops] = at;
                 n_tops += 1;
                 at += row_height(r);
@@ -1830,10 +1830,10 @@ impl App {
     fn do_setting(&mut self, act: Act) {
         self.remember_settings_focus();
         match act {
-            Act::None => return,
+            Act::None => (),
             Act::Boot => {
                 set_boot(&self.luna.root, !boot_on(&self.luna.root));
-                return self.show_settings();
+                self.show_settings()
             }
             Act::Watching(r) => {
                 let key = if r == LAMPA { "lampa" } else { "jellyfin" };
@@ -1847,7 +1847,7 @@ impl App {
                 if !self.rows[r].items.is_empty() && self.rows[..r].iter().all(|row| row.items.is_empty()) {
                     (self.cur_row, self.rows[r].col) = (r, 0);
                 }
-                return self.show_settings();
+                self.show_settings()
             }
             Act::Debloat(group) => {
                 let on = &mut self.prefs.debloat;
@@ -1857,7 +1857,7 @@ impl App {
                 }
                 self.prefs.save();
                 apply_debloat(&self.luna.root);
-                return self.show_settings();
+                self.show_settings()
             }
             Act::Tab(i) => {
                 if let Some((key, _, on)) = self.all_tabs().into_iter().nth(i) {
@@ -1868,7 +1868,7 @@ impl App {
                     }
                     self.prefs.save();
                 }
-                return self.show_settings();
+                self.show_settings()
             }
             Act::Youtube => {
                 if self.yt.is_some() {

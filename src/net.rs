@@ -43,7 +43,7 @@ pub fn prune_shared_cache(root: &str) {
     }
     for (mut list, cap) in [(posters, MAX_SHARED_POSTERS), (backdrops, MAX_SHARED_BACKDROPS)] {
         if list.len() > cap {
-            list.sort_by(|a, b| b.0.cmp(&a.0));
+            list.sort_by_key(|a| std::cmp::Reverse(a.0));
             for (_, path) in list.into_iter().skip(cap) {
                 let _ = std::fs::remove_file(path);
             }

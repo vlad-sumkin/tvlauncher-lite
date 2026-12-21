@@ -472,9 +472,7 @@ fn clean_card_value(
     if card_id(&obj).is_none() {
         obj["id"] = fallback_id?;
     }
-    if card_id(&obj).is_none() {
-        return None;
-    }
+    card_id(&obj)?;
     if obj["method"].as_str().is_none_or(|m| m != "tv" && m != "movie") {
         if let Some(m) = fallback_method.filter(|&m| m == "tv" || m == "movie") {
             obj["method"] = json!(m);

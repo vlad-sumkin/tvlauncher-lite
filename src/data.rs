@@ -129,24 +129,6 @@ impl Row {
 }
 
 /// With a `root`, replies come from `<root>/luna/<method>.json` (see `tools/pull-fixtures.sh`).
-/// Makes the TV match the debloat choices in `state.json`. Not in the simulator.
-pub fn apply_debloat(root: &str) {
-    crate::sdl::log("debloat apply");
-    if !root.is_empty() {
-        return;
-    }
-    let child = Command::new("/bin/sh")
-        .arg(format!("{DIR}/debloat.sh"))
-        .arg("apply")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    if let Ok(mut c) = child {
-        std::thread::spawn(move || drop(c.wait()));
-    }
-}
-
 const BOOT_HOOK: &str = "/var/lib/webosbrew/init.d/20-tvlauncher-home";
 
 /// Whether the TV starts this launcher as Home at boot (`takeover.sh boot`).
@@ -456,8 +438,6 @@ pub struct Prefs {
     pub jf_app: Option<String>,
     pub yt_app: Option<String>,
     pub lampa_app: Option<String>,
-    /// Groups of LG's ads and telemetry kept off while this is Home (see `debloat.sh`).
-    pub debloat: Vec<String>,
     /// The tabs in the user's order ("" for Home, or a library's id), and the ones hidden.
     pub tabs: Vec<String>,
     pub tabs_off: Vec<String>,
@@ -468,14 +448,6 @@ pub struct Prefs {
     /// How the library tabs are sorted: "name" or "added".
     pub lib_sort: String,
 }
-
-/// The groups `debloat.sh` knows, with what each stops.
-pub const DEBLOAT: [(&str, &str); 4] = [
-    ("ads", "Блокировка рекламы"),
-    ("tracking", "Запрет отслеживания"),
-    ("logs", "Отключить телеметрию"),
-    ("suggestions", "Отключить рекомендации LG"),
-];
 
 impl Prefs {
     pub fn watching_hidden(&self, key: &str, now: u64) -> bool {
@@ -510,7 +482,6 @@ impl Prefs {
             jf_app: v["jfApp"].as_str().map(String::from),
             yt_app: v["ytApp"].as_str().map(String::from),
             lampa_app: v["lampaApp"].as_str().map(String::from),
-            debloat: list("debloat"),
             tabs: list("tabs"),
             tabs_off: list("tabsOff"),
             rows_off: list("rowsOff"),
@@ -537,7 +508,6 @@ impl Prefs {
             "jfApp": self.jf_app,
             "ytApp": self.yt_app,
             "lampaApp": self.lampa_app,
-            "debloat": self.debloat,
             "tabs": self.tabs,
             "tabsOff": self.tabs_off,
             "tabNames": self.tab_names,

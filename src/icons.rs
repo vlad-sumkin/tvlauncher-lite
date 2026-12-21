@@ -6,19 +6,11 @@ pub enum Icon {
     Search,
     Server,
     Tabs,
-    Lock,
     Power,
     Info,
 }
 
-pub const ALL: [Icon; 6] = [
-    Icon::Search,
-    Icon::Server,
-    Icon::Tabs,
-    Icon::Lock,
-    Icon::Power,
-    Icon::Info,
-];
+pub const ALL: [Icon; 5] = [Icon::Search, Icon::Server, Icon::Tabs, Icon::Power, Icon::Info];
 
 /// The size the icons are made at, in pixels; they are drawn at this size or a little smaller.
 pub const SIZE: i32 = 64;
@@ -69,14 +61,6 @@ fn shape(icon: Icon, p: P) -> f32 {
             let unit =
                 |cy: f32| (rbox(p, (0.0, cy), (0.82, 0.3), 0.14).abs() - T * 0.9).min(circle(p, (-0.46, cy), 0.09));
             unit(-0.4).min(unit(0.4))
-        }
-        Icon::Lock => {
-            let shackle = ring(p, (0.0, -0.3), 0.36, T)
-                .max(y + 0.3)
-                .min(seg(p, (-0.36, -0.3), (-0.36, 0.0), T))
-                .min(seg(p, (0.36, -0.3), (0.36, 0.0), T));
-            let body = rbox(p, (0.0, 0.3), (0.62, 0.46), 0.14).max(-circle(p, (0.0, 0.26), 0.12));
-            shackle.min(body)
         }
         Icon::Power => {
             let arc = ring(p, (0.0, 0.08), 0.66, T).max(-(x.abs() - 0.3).max(y + 0.1));

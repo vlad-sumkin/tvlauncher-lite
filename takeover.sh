@@ -206,7 +206,7 @@ early)
 on)
   if [ -f $MARK ]; then
     # boot.sh after the early start: only what the early start leaves out
-    [ -n "$BOOT" ] && { pkill -f "[c]leanyourtv/watchdog.sh"; start_home_if_free; [ -f "$D/debloat.sh" ] && sh "$D/debloat.sh" apply </dev/null >/dev/null 2>&1; exit 0; }
+    [ -n "$BOOT" ] && { pkill -f "[c]leanyourtv/watchdog.sh"; start_home_if_free; exit 0; }
     echo "already Home; run off first"; exit 1
   fi
   [ -x "$D/tvlauncher" ] || { echo "$D/tvlauncher missing"; exit 1; }
@@ -227,8 +227,6 @@ on)
   if [ -z "$BOOT" ] || [ -z "$fg" ] || [ "$fg" = com.webos.app.home ]; then
     luna luna://com.webos.applicationManager/launch '{"id":"com.webos.app.home"}'
   fi
-  # the ads and telemetry groups chosen in the launcher's settings (all off until one is switched on)
-  [ -f "$D/debloat.sh" ] && sh "$D/debloat.sh" apply </dev/null >/dev/null 2>&1
   ;;
 off)
   [ -f $MARK ] || { echo "not Home"; exit 1; }
@@ -238,8 +236,6 @@ off)
   umount -l $EXE || { echo "umount $EXE failed"; exit 1; }
   role_off
   rm -f $MARK
-  # LG's own Home needs the services debloat.sh stops
-  [ -f "$D/debloat.sh" ] && sh "$D/debloat.sh" off </dev/null >/dev/null 2>&1
   stop_home
   [ -f $CYTV/watchdog.sh ] && ! pgrep -f "[c]leanyourtv/watchdog.sh" >/dev/null &&
     (sh $CYTV/watchdog.sh </dev/null >/dev/null 2>&1 &)

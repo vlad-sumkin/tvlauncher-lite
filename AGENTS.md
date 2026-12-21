@@ -1,14 +1,19 @@
 # tvlauncher Lite
 
-A lightweight native Rust + SDL2 Russian Home screen for rooted LG webOS TVs. Supports **Jellyfin**, **YouTube (`org.bolli.youtube`)**, and **Lampa (CUB / `lampa.tv`)** only.
+A standalone lightweight native Rust + SDL2 Russian Home screen for rooted LG webOS TVs (`vlad-sumkin/tvlauncher-lite`). Supports **Jellyfin**, **YouTube (`org.bolli.youtube`)**, and **Lampa (CUB / `lampa.tv`)** only. No upstream sync and no `debloat` feature.
 
 ## Rules & Constraints
 - Public repo: never commit LAN IPs, hostnames, tokens, emails, or real media content. Keep `jellyfin.json`, `youtube.json`, `lampa.json`, `fixtures/`, `build/`, `target/`, `dist/` untracked.
 - Never set `RUSTFLAGS` in the environment (it overrides `.cargo/config.toml`).
 - No TLS crate in the binary: HTTPS goes through the TV's `curl` (`src/net.rs`).
-- All POSIX shell scripts (`takeover.sh`, `boot.sh`, `debloat.sh`, `install.sh`, `ipk/sync-to-system.sh`) must pass `sh -n` and `shellcheck -S warning -e SC2034,SC2048,SC3013 -s sh`.
+- All POSIX shell scripts (`takeover.sh`, `boot.sh`, `install.sh`, `ipk/sync-to-system.sh`) must pass `sh -n` and `shellcheck -S warning -e SC2034,SC2048,SC3013 -s sh`.
 - Over SSH, `luna-send` must end with `</dev/null`.
-- CI runs `cargo fmt --check`, `cargo clippy --release --all-targets -- -D warnings`, `cargo test --release`, `shellcheck`, ARM build (`-Zbuild-std=std,panic_abort -Zbuild-std-features=panic_immediate_abort`), zero `p15` check, IPK build & verify, GitHub Release upload, and `feed/repo.json` publish.
+- CI (`.github/workflows/build.yml`) runs `cargo fmt --check`, `cargo clippy --release --all-targets -- -D warnings`, `cargo test --release`, `shellcheck`, `early-test.sh`, ARM build (`-Zbuild-std=std,panic_abort`), zero `p15` check, IPK build & verify, GitHub Release upload, and `feed/repo.json` publish to `vlad-sumkin/tvlauncher-lite`.
+
+## Architecture Notes
+- Home `Продолжить в Lampa` row fetches CUB `history/list?page=1&group=card` (capped at 15 items, strictly sorted by `watched_at` desc, refreshed on focus gain/relaunch), falling back to `history` entries in `bookmarks/dump` only if `history/list` fails or is empty.
 - Lampa Favorites tab (`Избранное`) shows only favorite categories (excludes `history`), sorted newest first.
-- All cover cards and full-screen backdrops must preserve aspect ratio via `gfx::cover_src`.
-- Idle loop in `src/main.rs` sleeps with `SDL_WaitEventTimeout` until input, wake event, clock minute, snooze expiry, or 30s backdrop rotation.
+- All cover cards and full-screen backdrops preserve aspect ratio via `gfx::cover_src`. Cover textures are sized to card dimensions (`260×390` portrait, `424×240` landscape).
+- Library tabs keep only visible rows in `Page::cards`, decode at most 2 posters per frame, debounce `lib.pics` fetches by 180 ms while moving focus, fall back across TMDB image mirrors, and bound shared disk cache via `net::prune_shared_cache` (120 posters, 24 backdrops).
+- 30s Home backdrop rotation uses a slow seamless dissolve (`bg_slow = true`) without dipping through `BG`.
+- Idle loop in `src/main.rs` sleeps with `SDL_WaitEventTimeout` until input, wake event, clock minute, snooze expiry, library picture debounce, or 30s backdrop rotation.

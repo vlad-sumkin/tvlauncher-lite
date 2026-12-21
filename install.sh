@@ -6,13 +6,13 @@ set -e
 TV=${1:?usage: ./install.sh root@<tv-ip> [on]}
 HERE=$(cd "$(dirname "$0")" && pwd)
 DEST=/media/developer/tvlauncher
-for f in tvlauncher takeover.sh debloat.sh boot.sh; do
+for f in tvlauncher takeover.sh boot.sh; do
   [ -f "$HERE/$f" ] || { echo "$f is missing next to install.sh. A source checkout has no binary: use 'make deploy'."; exit 1; }
 done
 ssh "$TV" "mkdir -p $DEST && rm -f $DEST/tvlauncher.new"
 scp -q "$HERE/tvlauncher" "$TV:$DEST/tvlauncher.new"
-scp -q "$HERE/takeover.sh" "$HERE/debloat.sh" "$HERE/boot.sh" "$TV:$DEST/"
-ssh "$TV" "chmod 755 $DEST/tvlauncher.new $DEST/takeover.sh $DEST/boot.sh && mv $DEST/tvlauncher.new $DEST/tvlauncher && rm -rf $DEST/lib $DEST/hbr"
+scp -q "$HERE/takeover.sh" "$HERE/boot.sh" "$TV:$DEST/"
+ssh "$TV" "chmod 755 $DEST/tvlauncher.new $DEST/takeover.sh $DEST/boot.sh && mv $DEST/tvlauncher.new $DEST/tvlauncher && rm -rf $DEST/lib $DEST/hbr $DEST/debloat.sh"
 if ssh "$TV" "[ -f /tmp/tvlauncher-home ]"; then
   ssh "$TV" "sh $DEST/takeover.sh off; sh $DEST/takeover.sh on"
   echo "Updated and restarted."

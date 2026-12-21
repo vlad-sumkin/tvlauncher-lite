@@ -16,7 +16,7 @@ cp "$PAYLOAD/tvlauncher" "$DEST/tvlauncher.new"
 chmod 755 "$DEST/tvlauncher.new"
 mv "$DEST/tvlauncher.new" "$DEST/tvlauncher"
 
-for f in takeover.sh boot.sh debloat.sh; do
+for f in takeover.sh boot.sh; do
     if [ -f "$PAYLOAD/$f" ]; then
         cp "$PAYLOAD/$f" "$DEST/$f"
         chmod 755 "$DEST/$f"
@@ -24,6 +24,7 @@ for f in takeover.sh boot.sh debloat.sh; do
 done
 
 rm -rf "${DEST:?}/lib" "${DEST:?}/hbr"
+rm -f "${DEST:?}/debloat.sh"
 
 if [ -f "$PAYLOAD/VERSION" ]; then
     cp "$PAYLOAD/VERSION" "$DEST/.ipk-version"

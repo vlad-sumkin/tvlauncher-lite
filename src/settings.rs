@@ -15,8 +15,6 @@ pub enum Act {
     Watching(usize),
     /// Toggle a tab by its place in the current order.
     Tab(usize),
-    /// Toggle one group of `debloat.sh`.
-    Debloat(&'static str),
     Boot,
 }
 

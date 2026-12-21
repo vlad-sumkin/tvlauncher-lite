@@ -225,7 +225,7 @@ impl Gfx {
     fn load_icon(&self, it: &mut Item, portrait: bool) -> Option<Tex> {
         let s = it.icons.iter().find_map(|p| Surf::load(&self.rp(p)))?;
         if it.cover {
-            let (w, h, r) = if portrait { (300, 450, 22) } else { (640, 360, 28) };
+            let (w, h, r) = if portrait { (260, 390, 20) } else { (424, 240, 18) };
             cover(&s, w, h, r).and_then(|c| Tex::new(self.ren, &c))
         } else {
             if it.kind == Kind::App {
@@ -240,7 +240,23 @@ impl Gfx {
 
     /// `dim` darkens the card by laying the background colour over it: a card made translucent instead would
     /// show its own layers through each other.
-    pub fn card(&self, it: &mut Item, (cw, ch): (f32, f32), x: f32, y: f32, a: f32, dim: f32) {
+    pub fn card(&self, it: &mut Item, size: (f32, f32), x: f32, y: f32, a: f32, dim: f32) {
+        let mut budget = 1;
+        self.card_budget(it, size, x, y, a, dim, &mut budget);
+    }
+
+    /// Draws a card while limiting icon decodes per frame; returns `true` if its icon still awaits decoding.
+    #[allow(clippy::too_many_arguments)]
+    pub fn card_budget(
+        &self,
+        it: &mut Item,
+        (cw, ch): (f32, f32),
+        x: f32,
+        y: f32,
+        a: f32,
+        dim: f32,
+        decode_budget: &mut usize,
+    ) -> bool {
         let s = 1.0 + GROW * it.focus * if it.moving { 1.6 } else { 1.0 };
         let (w, h) = (cw * s, ch * s);
         let (x0, y0) = (x + cw / 2.0 - w / 2.0, y + ch / 2.0 - h / 2.0);
@@ -267,9 +283,15 @@ impl Gfx {
             f,
         );
         self.rounded(x0, y0, w, h, 14.0, it.color, a);
+        let mut deferred = false;
         if !it.icon_tried {
-            it.icon_tried = true;
-            it.icon = self.load_icon(it, ch > cw);
+            if *decode_budget > 0 {
+                *decode_budget -= 1;
+                it.icon_tried = true;
+                it.icon = self.load_icon(it, ch > cw);
+            } else {
+                deferred = true;
+            }
         }
         if let Some(icon) = &it.icon {
             let (iw, ih) = it
@@ -337,6 +359,7 @@ impl Gfx {
         if !matches!(it.kind, Kind::Input | Kind::Toggle) && cw >= ch {
             self.put(label, x0, y0 + h + 16.0, TEXT, f);
         }
+        deferred
     }
 }
 

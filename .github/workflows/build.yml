@@ -1,6 +1,6 @@
 name: Build
 
-# Every push and pull request builds and checks the package. A tag like v0.8.1 also publishes it as a GitHub release.
+# Every push and pull request builds and checks the package. A tag like v0.8.2 also publishes it as a GitHub release.
 on:
   push:
     branches: [main]
@@ -41,8 +41,7 @@ jobs:
           cargo fmt --check
           cargo clippy --release --all-targets -- -D warnings
           cargo test --release
-          shellcheck -S warning -e SC2034,SC2048,SC3013 -s sh takeover.sh boot.sh debloat.sh install.sh ipk/sync-to-system.sh
-          sh tools/debloat-test.sh
+          shellcheck -S warning -e SC2034,SC2048,SC3013 -s sh takeover.sh boot.sh install.sh ipk/sync-to-system.sh
           sh tools/early-test.sh
 
       - name: webOS NDK (cached)

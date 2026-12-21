@@ -41,7 +41,7 @@ EOF
 cp ipk/icon.png ipk/largeIcon.png ipk/index.html ipk/sync-to-system.sh "${APP_DIR}/"
 chmod 755 "${APP_DIR}/sync-to-system.sh"
 
-cp "${PAYLOAD_SRC}/tvlauncher" "${PAYLOAD_SRC}/takeover.sh" "${PAYLOAD_SRC}/boot.sh" "${PAYLOAD_SRC}/debloat.sh" "${APP_DIR}/payload/"
+cp "${PAYLOAD_SRC}/tvlauncher" "${PAYLOAD_SRC}/takeover.sh" "${PAYLOAD_SRC}/boot.sh" "${APP_DIR}/payload/"
 chmod 755 "${APP_DIR}/payload/tvlauncher" "${APP_DIR}/payload/"*.sh
 printf '%s\n' "$VERSION" > "${APP_DIR}/payload/VERSION"
 

@@ -1,13 +1,78 @@
 //! HTTP and HTTPS requests. Plain HTTP goes through minreq, which has no TLS: this binary carries no TLS
 //! library, so HTTPS goes through the TV's own `curl` (with the certificate store of the TV).
+use crate::data::DIR;
 use crate::sdl::Event;
 use std::io::Write;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::time::SystemTime;
+
+const TMDB_PRIMARY: &str = "https://imagetmdb.com/t/p/";
+const TMDB_MIRRORS: [&str; 3] = [
+    TMDB_PRIMARY,
+    "https://image.tmdb.org/t/p/",
+    "https://imagetmdb.cub.red/t/p/",
+];
+const MAX_SHARED_POSTERS: usize = 120;
+const MAX_SHARED_BACKDROPS: usize = 24;
 
 pub struct Reply {
     pub status: u16,
     pub body: Vec<u8>,
+}
+
+/// Bounds shared TMDB/Lampa poster and backdrop disk caches by modification time (newest kept).
+pub fn prune_shared_cache(root: &str) {
+    let dir = format!("{root}{DIR}/cache");
+    let mut posters: Vec<(SystemTime, std::path::PathBuf)> = vec![];
+    let mut backdrops: Vec<(SystemTime, std::path::PathBuf)> = vec![];
+    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".img") {
+            continue;
+        }
+        let mtime = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        if name.starts_with("t-p-") || name.starts_with("lmp-p-") {
+            posters.push((mtime, e.path()));
+        } else if name.starts_with("t-b-") || name.starts_with("lmp-b-") {
+            backdrops.push((mtime, e.path()));
+        }
+    }
+    for (mut list, cap) in [(posters, MAX_SHARED_POSTERS), (backdrops, MAX_SHARED_BACKDROPS)] {
+        if list.len() > cap {
+            list.sort_by(|a, b| b.0.cmp(&a.0));
+            for (_, path) in list.into_iter().skip(cap) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+fn fetch_picture(url: &str, dead: &mut Vec<String>) -> Option<Vec<u8>> {
+    let candidates: Vec<String> = match url.strip_prefix(TMDB_PRIMARY) {
+        Some(rest) => TMDB_MIRRORS.iter().map(|m| format!("{m}{rest}")).collect(),
+        None => vec![url.to_string()],
+    };
+    let mut any_http_reply = false;
+    for cand in candidates {
+        let host = cand.split('/').nth(2).unwrap_or_default().to_string();
+        if dead.contains(&host) {
+            continue;
+        }
+        match send(&cand, None, &[], 10) {
+            Ok(r) if r.status < 400 && !r.body.is_empty() => return Some(r.body),
+            Ok(_) => any_http_reply = true,
+            Err(_) => dead.push(host),
+        }
+    }
+    if any_http_reply {
+        Some(Vec::new())
+    } else {
+        None
+    }
 }
 
 /// Starts a picture thread: send it the pictures a page shows, as (address, path under `root`) pairs; only the
@@ -18,7 +83,8 @@ pub fn pictures(root: String, wake: u32) -> (Sender<Vec<(String, String)>>, Rece
     let (req_tx, req_rx) = channel::<Vec<(String, String)>>();
     let (res_tx, res_rx) = channel();
     std::thread::spawn(move || {
-        let (mut todo, mut dead) = (Vec::<(String, String)>::new(), Vec::<String>::new());
+        prune_shared_cache(&root);
+        let (mut todo, mut dead, mut saved_count) = (Vec::<(String, String)>::new(), Vec::<String>::new(), 0usize);
         loop {
             let next = if todo.is_empty() {
                 match req_rx.recv() {
@@ -36,24 +102,28 @@ pub fn pictures(root: String, wake: u32) -> (Sender<Vec<(String, String)>>, Rece
             }
             let Some((url, path)) = todo.pop() else { continue };
             let full = format!("{root}{path}");
-            let host = url.split('/').nth(2).unwrap_or_default().to_string();
-            if std::path::Path::new(&full).exists() || dead.contains(&host) {
+            if std::path::Path::new(&full).exists() {
                 continue;
             }
-            match send(&url, None, &[], 10) {
-                Ok(r) if r.status < 400 && !r.body.is_empty() => {
-                    if let Some(dir) = std::path::Path::new(&full).parent() {
-                        let _ = std::fs::create_dir_all(dir);
-                    }
-                    if std::fs::write(&full, &r.body).is_ok() {
-                        if res_tx.send(path).is_err() {
-                            return;
-                        }
-                        unsafe { crate::sdl::SDL_PushEvent(&mut Event::new(wake)) };
-                    }
+            let Some(bytes) = fetch_picture(&url, &mut dead) else {
+                continue;
+            };
+            if bytes.is_empty() {
+                let _ = std::fs::write(&full, b"");
+                continue;
+            }
+            if let Some(dir) = std::path::Path::new(&full).parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if std::fs::write(&full, &bytes).is_ok() {
+                saved_count += 1;
+                if saved_count.is_multiple_of(16) {
+                    prune_shared_cache(&root);
                 }
-                Ok(_) => drop(std::fs::write(&full, b"")),
-                Err(_) => dead.push(host),
+                if res_tx.send(path).is_err() {
+                    return;
+                }
+                unsafe { crate::sdl::SDL_PushEvent(&mut Event::new(wake)) };
             }
         }
     });
@@ -199,5 +269,41 @@ mod tests {
         let req = t.join().unwrap();
         assert!(req.starts_with("POST /p "), "{req}");
         assert!(req.contains("X-T: 1"));
+    }
+
+    #[test]
+    fn prune_shared_cache_evicts_oldest_beyond_caps() {
+        let dir = std::env::temp_dir().join(format!("tvl-cache-{}", std::process::id()));
+        let root = dir.to_str().unwrap();
+        let cache = format!("{root}{DIR}/cache");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&cache).unwrap();
+        for i in 0..125 {
+            let p = format!("{cache}/t-p-{i}.img");
+            std::fs::write(&p, b"x").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        for i in 0..27 {
+            let p = format!("{cache}/t-b-{i}.img");
+            std::fs::write(&p, b"x").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        std::fs::write(format!("{cache}/lampa-b-1.img"), b"keep").unwrap();
+        std::fs::write(format!("{cache}/lmp-lampa.json"), b"[]").unwrap();
+        prune_shared_cache(root);
+        let names: Vec<String> = std::fs::read_dir(&cache)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        let posters = names.iter().filter(|n| n.starts_with("t-p-")).count();
+        let bgs = names.iter().filter(|n| n.starts_with("t-b-")).count();
+        assert_eq!(posters, 120);
+        assert_eq!(bgs, 24);
+        assert!(names.contains(&"t-p-124.img".into()));
+        assert!(!names.contains(&"t-p-0.img".into()));
+        assert!(names.contains(&"lampa-b-1.img".into()));
+        assert!(names.contains(&"lmp-lampa.json".into()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,6 +1,6 @@
 //! The launcher's state: rows of cards, focus, the options menu, and one frame of drawing.
 mod search;
-use crate::data::{self, apply_debloat, boot_on, set_boot, Item, Kind, Luna, Prefs, Row, DEBLOAT};
+use crate::data::{self, boot_on, set_boot, Item, Kind, Luna, Prefs, Row};
 use crate::gfx::*;
 use crate::jellyfin::{self, Watch, DEFAULT_APP};
 use crate::keyboard::{Prompt, Typed};
@@ -19,6 +19,7 @@ const SHELF: f32 = 0.84;
 const HOLD_MS: u32 = 700;
 const DISMISSED_MAX: usize = 200;
 const FEATURED_MS: u32 = 30_000;
+const PIC_DEBOUNCE_MS: u32 = 180;
 
 const PINNED: usize = 0;
 const WATCH: usize = 1;
@@ -149,6 +150,9 @@ struct Lib {
     pics: Sender<Vec<(String, String)>>,
     saved: Receiver<String>,
     asked: String,
+    asked_tab: String,
+    pending_key: Option<String>,
+    pending_at: u32,
 }
 
 struct Lmp {
@@ -182,6 +186,7 @@ pub struct App {
     bg: [Option<Tex>; 2],
     bg_a: [f32; 2],
     bg_path: Option<String>,
+    bg_slow: bool,
     home_bg: Option<jellyfin::Backdrop>,
     home_bg_at: u32,
     home_hero: Option<(String, Option<Tex>, Option<Tex>)>,
@@ -256,6 +261,7 @@ impl App {
             bg: [None, None],
             bg_a: [0.0; 2],
             bg_path: None,
+            bg_slow: false,
             home_bg: None,
             home_bg_at: 0,
             home_hero: None,
@@ -352,6 +358,13 @@ impl App {
             wait = wait.min(FEATURED_MS.saturating_sub(elapsed).max(100));
         }
         // Wake right after the minute turns so the clock stays accurate with zero polling.
+        let now_ticks = unsafe { SDL_GetTicks() };
+        for lib in &self.libs {
+            if lib.pending_key.is_some() {
+                let left = PIC_DEBOUNCE_MS.saturating_sub(now_ticks.wrapping_sub(lib.pending_at));
+                wait = wait.min(left.max(15));
+            }
+        }
         let now = unsafe { libc::time(std::ptr::null_mut()) } as i64;
         let to_min = ((60 - now.rem_euclid(60)) * 1000 + 250) as u32;
         wait.min(to_min) as i32
@@ -367,9 +380,17 @@ impl App {
         if self.next_snooze.is_some_and(|until| until <= unix_secs()) {
             return true;
         }
+        let now_ticks = unsafe { SDL_GetTicks() };
+        if self
+            .libs
+            .iter()
+            .any(|l| l.pending_key.is_some() && now_ticks.wrapping_sub(l.pending_at) >= PIC_DEBOUNCE_MS)
+        {
+            return true;
+        }
         matches!(self.mode, Mode::Browse)
             && self.featured(self.focused()).is_some()
-            && unsafe { SDL_GetTicks() }.wrapping_sub(self.home_bg_at) >= FEATURED_MS
+            && now_ticks.wrapping_sub(self.home_bg_at) >= FEATURED_MS
     }
 
     fn pick_home_bg(&mut self, fresh: bool) {
@@ -585,19 +606,6 @@ impl App {
             "Открывать этот лаунчер при каждом включении ТВ. При сбоях вернётся стандартный экран LG.",
             Value::Switch(boot_on(&self.luna.root)),
         )];
-        let describe = |key: &str| match key {
-            "ads" => "Отключает рекламу на экране LG и серверы показа.",
-            "tracking" => "Запрещает отслеживание просматриваемого контента.",
-            "logs" => "Останавливает диагностическую и аналитическую телеметрию LG.",
-            _ => "Отключает рекомендации и промо-баннеры LG.",
-        };
-        let privacy = DEBLOAT
-            .iter()
-            .map(|(key, title)| {
-                let on = self.prefs.debloat.iter().any(|g| g == key);
-                entry(Act::Debloat(key), title, describe(key), Value::Switch(on))
-            })
-            .collect();
         let info = |i: usize| self.tv_info.as_ref().map_or("Чтение…", |info| info[i].as_str());
         let refresh = |signed_in: bool, source| {
             if !signed_in {
@@ -636,7 +644,6 @@ impl App {
             category("Сервисы", Icon::Server, services),
             category("Главная и вкладки", Icon::Tabs, home),
             category("Автозапуск", Icon::Power, startup),
-            category("Реклама и приватность", Icon::Lock, privacy),
             category("О системе", Icon::Info, about),
         ]
     }
@@ -715,10 +722,14 @@ impl App {
         self.refocus(None, self.rows[self.cur_row].col);
     }
 
-    fn refresh_lampa(&mut self, force: bool) {
+    fn refresh_lampa_home(&mut self, force: bool) {
         if let Some(lmp) = &self.lmp {
             self.lmp_pending = lmp.refresh.send(force).is_ok();
         }
+    }
+
+    fn refresh_lampa(&mut self, force: bool) {
+        self.refresh_lampa_home(force);
         for lib in self.libs.iter().filter(|l| l.kind == LibKind::Lampa) {
             let _ = lib.refresh.send(force);
         }
@@ -786,6 +797,9 @@ impl App {
             pics,
             saved,
             asked: String::new(),
+            asked_tab: String::new(),
+            pending_key: None,
+            pending_at: 0,
         });
     }
 
@@ -812,6 +826,8 @@ impl App {
         }
         lib.pages.insert(view.to_string(), page);
         lib.asked.clear();
+        lib.asked_tab.clear();
+        lib.pending_key = None;
         if let Some(s) = &mut self.search {
             s.invalidate();
         }
@@ -1238,6 +1254,7 @@ impl App {
         }
         let tab = self.tab.clone();
         self.update_search();
+        let now_ticks = unsafe { SDL_GetTicks() };
         for lib in &mut self.libs {
             while let Ok(path) = lib.saved.try_recv() {
                 if let Some(s) = &mut self.search {
@@ -1250,18 +1267,30 @@ impl App {
             if let Some(s) = self.search.as_ref().filter(|_| matches!(self.mode, Mode::Search)) {
                 s.pictures(lib);
             } else if let Some(p) = lib.pages.get(&tab) {
-                let asked = format!("{tab}/{}", p.title().map_or("", |t| t.id.as_str()));
-                if lib.asked != asked {
-                    let _ = lib.pics.send(p.wanted());
-                    lib.asked = asked;
+                let key = format!("{tab}/{}", p.title().map_or("", |t| t.id.as_str()));
+                if lib.asked != key {
+                    if lib.asked_tab != tab {
+                        let _ = lib.pics.send(p.wanted());
+                        lib.asked = key;
+                        lib.asked_tab = tab.clone();
+                        lib.pending_key = None;
+                    } else if lib.pending_key.as_deref() != Some(key.as_str()) {
+                        lib.pending_key = Some(key);
+                        lib.pending_at = now_ticks;
+                    } else if now_ticks.wrapping_sub(lib.pending_at) >= PIC_DEBOUNCE_MS {
+                        let _ = lib.pics.send(p.wanted());
+                        lib.asked = key;
+                        lib.pending_key = None;
+                    }
                 }
             }
         }
         let focus = self.focused();
         if matches!(self.mode, Mode::Browse)
             && self.featured(focus).is_some()
-            && unsafe { SDL_GetTicks() }.wrapping_sub(self.home_bg_at) >= FEATURED_MS
+            && now_ticks.wrapping_sub(self.home_bg_at) >= FEATURED_MS
         {
+            self.bg_slow = true;
             self.pick_home_bg(true);
         }
         let focus_key = match self.featured(focus) {
@@ -1291,12 +1320,21 @@ impl App {
             self.open_menu();
         }
         let target = self.vpos(self.cur_row) as f32;
+        let bg_k = if self.bg_slow { 1.8 } else { 4.5 };
+        let hero_k = if self.bg_slow { 2.5 } else { 9.0 };
         let mut anim = ease(&mut self.row_scroll, target, dt, 12.0);
-        anim |= ease(&mut self.hero_a, 1.0, dt, 9.0);
-        anim |= ease(&mut self.bg_a[0], 1.0, dt, 6.0);
-        anim |= ease(&mut self.bg_a[1], 0.0, dt, 6.0);
-        if self.bg_a[1] == 0.0 {
-            self.bg[1] = None;
+        anim |= ease(&mut self.hero_a, 1.0, dt, hero_k);
+        if self.bg[0].is_some() {
+            anim |= ease(&mut self.bg_a[0], 1.0, dt, bg_k);
+            if self.bg_a[0] >= 1.0 {
+                self.bg[1] = None;
+                self.bg_a[1] = 0.0;
+            }
+        } else {
+            anim |= ease(&mut self.bg_a[1], 0.0, dt, bg_k);
+            if self.bg_a[1] == 0.0 {
+                self.bg[1] = None;
+            }
         }
         let fc = focus.map_or(BG, |(r, c)| self.rows[r].items[c].color);
         for (g, v) in self.glow.iter_mut().zip([fc.r, fc.g, fc.b]) {
@@ -1672,15 +1710,13 @@ impl App {
         if dx != 0 && col >= 0 && (col as usize) < row.items.len() {
             row.col = col as usize;
         }
-        let mut n = self.cur_row as i32 + dy;
-        while dy != 0 && n >= 0 && (n as usize) < self.rows.len() {
-            if !self.rows[n as usize].items.is_empty() {
-                self.cur_row = n as usize;
-                break;
-            }
-            n += dy;
+        let mut non_empty = [false; ROW_COUNT];
+        for (i, r) in self.rows.iter().enumerate() {
+            non_empty[i] = !r.items.is_empty();
         }
-        if dy < 0 && self.cur_row == self.first_row() {
+        let (next, to_tabs) = step_row(self.cur_row, dy, &non_empty);
+        self.cur_row = next;
+        if to_tabs {
             self.tabs_f = true;
         }
     }
@@ -1847,16 +1883,6 @@ impl App {
                 if !self.rows[r].items.is_empty() && self.rows[..r].iter().all(|row| row.items.is_empty()) {
                     (self.cur_row, self.rows[r].col) = (r, 0);
                 }
-                self.show_settings()
-            }
-            Act::Debloat(group) => {
-                let on = &mut self.prefs.debloat;
-                match on.iter().position(|g| g == group) {
-                    Some(i) => drop(on.remove(i)),
-                    None => on.push(group.into()),
-                }
-                self.prefs.save();
-                apply_debloat(&self.luna.root);
                 self.show_settings()
             }
             Act::Tab(i) => {
@@ -2200,12 +2226,16 @@ impl App {
                 self.ok_up();
             }
             KEYDOWN => {
+                self.bg_slow = false;
                 let (sym, wcode) = (e.key_sym(), e.key_wcode());
                 log(&format!("key sym={sym} wcode={wcode}"));
                 return self.key(sym, wcode, e.key_repeat());
             }
             MOUSEBUTTONDOWN if e.0[16] == BUTTON_LEFT => return self.key(K_RETURN, 0, false),
-            MOUSEBUTTONUP if e.0[16] == BUTTON_LEFT => self.ok_up(),
+            MOUSEBUTTONUP if e.0[16] == BUTTON_LEFT => {
+                self.bg_slow = false;
+                self.ok_up();
+            }
             WINDOWEVENT => {
                 let now = unsafe { SDL_GetTicks() };
                 if e.0[12] == WINDOWEVENT_FOCUS_GAINED && now.wrapping_sub(self.loaded_at) > 3000 {
@@ -2213,7 +2243,10 @@ impl App {
                     self.pick_home_bg(true);
                     self.refresh_jellyfin();
                     self.refresh_youtube(false);
-                    self.refresh_lampa(false);
+                    self.refresh_lampa_home(true);
+                    for lib in self.libs.iter().filter(|l| l.kind == LibKind::Lampa) {
+                        let _ = lib.refresh.send(false);
+                    }
                     self.loaded_at = now;
                 }
             }
@@ -2398,11 +2431,28 @@ impl App {
         }
         self.cur_row = self.first_row();
         self.settle();
+        self.bg_slow = false;
         self.pick_home_bg(true);
         self.refresh_jellyfin();
         self.refresh_youtube(false);
-        self.refresh_lampa(false);
+        self.refresh_lampa_home(true);
+        for lib in self.libs.iter().filter(|l| l.kind == LibKind::Lampa) {
+            let _ = lib.refresh.send(false);
+        }
     }
+}
+
+fn step_row(cur: usize, dy: i32, non_empty: &[bool]) -> (usize, bool) {
+    let mut next = cur;
+    let mut n = cur as i32 + dy;
+    while dy != 0 && n >= 0 && (n as usize) < non_empty.len() {
+        if non_empty[n as usize] {
+            next = n as usize;
+            break;
+        }
+        n += dy;
+    }
+    (next, dy < 0 && next == cur)
 }
 
 fn visible_tabs(tabs: Vec<(String, String, bool)>) -> Vec<(String, String)> {
@@ -2507,7 +2557,17 @@ fn local_time() -> (i32, i32) {
 
 #[cfg(test)]
 mod tests {
-    use super::visible_tabs;
+    use super::{step_row, visible_tabs};
+
+    #[test]
+    fn nav_up_from_lampa_stops_on_jellyfin_before_tabs() {
+        let non_empty = [false, true, true, true, true, true];
+        assert_eq!(step_row(2, -1, &non_empty), (1, false));
+        assert_eq!(step_row(1, -1, &non_empty), (1, true));
+        assert_eq!(step_row(1, 1, &non_empty), (2, false));
+        let no_jf = [false, false, true, true, true, true];
+        assert_eq!(step_row(2, -1, &no_jf), (2, true));
+    }
 
     #[test]
     fn hidden_home_returns_only_when_no_other_tabs_are_visible() {

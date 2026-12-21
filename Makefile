@@ -27,7 +27,7 @@ fixtures/luna/listLaunchPoints.json:
 deploy: arm
 	ssh $(TV) 'mkdir -p $(DEST) && rm -f $(DEST)/tvlauncher.new'
 	scp $(ARM_BIN) $(TV):$(DEST)/tvlauncher.new
-	scp takeover.sh debloat.sh boot.sh $(TV):$(DEST)/
+	scp takeover.sh boot.sh $(TV):$(DEST)/
 	ssh $(TV) 'chmod 755 $(DEST)/tvlauncher.new && mv $(DEST)/tvlauncher.new $(DEST)/tvlauncher'
 
 # The ARM build under QEMU, without a TV (needs Docker).
@@ -43,7 +43,7 @@ VERSION = $(shell sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 PKG     = tvlauncher-$(VERSION)-webos-arm
 release: arm
 	rm -rf dist/$(PKG) && mkdir -p dist/$(PKG)
-	cp $(ARM_BIN) takeover.sh debloat.sh boot.sh install.sh LICENSE README.md THIRD-PARTY-NOTICES.md dist/$(PKG)/
+	cp $(ARM_BIN) takeover.sh boot.sh install.sh LICENSE README.md THIRD-PARTY-NOTICES.md dist/$(PKG)/
 	tar -C dist -czf dist/$(PKG).tar.gz $(PKG)
 	cd dist && shasum -a 256 $(PKG).tar.gz > $(PKG).tar.gz.sha256 && cat $(PKG).tar.gz.sha256
 

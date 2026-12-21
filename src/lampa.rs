@@ -37,9 +37,9 @@ const IMG_MIRRORS: [&str; 3] = [
     "https://imagetmdb.cub.red/t/p/",
 ];
 const UA: &str = "Mozilla/5.0 (SmartTV; webOS) tvlauncher";
-const MAX_ITEMS: usize = 20;
-const MIN_AGE: u64 = 10 * 60;
-const CACHE_VERSION: u64 = 2;
+const MAX_ITEMS: usize = 15;
+const MIN_AGE: u64 = 30;
+const CACHE_VERSION: u64 = 3;
 
 /// `<DIR>/lampa.json` (mode 600): CUB domain, auth token and profile id.
 #[derive(Clone, Default, Debug)]
@@ -451,44 +451,62 @@ fn bookmark_genre(kind: &str) -> Option<&'static str> {
     }
 }
 
-fn parse_bookmark_card(elem: &Value) -> Option<Value> {
-    let raw = match &elem["data"] {
-        Value::Object(_) => Some(elem["data"].clone()),
-        Value::String(s) => serde_json::from_str::<Value>(s).ok(),
-        _ => None,
-    };
-    let mut card = raw.filter(|v| v.is_object() && card_id(v).is_some());
-    if card.is_none() {
-        let id = elem["card_id"]
-            .as_i64()
-            .map(|n| json!(n))
-            .or_else(|| elem["card_id"].as_str().map(|s| json!(s)))?;
-        let mut obj = json!({
-            "id": id,
-            "source": "tmdb",
-            "poster_path": elem["card_poster"].as_str().unwrap_or_default(),
-        });
-        let title = elem["card_title"].as_str().unwrap_or_default();
-        if elem["card_type"] == "tv" {
-            obj["name"] = json!(title);
-            obj["original_name"] = json!(title);
-        } else {
-            obj["title"] = json!(title);
-            obj["original_title"] = json!(title);
-        }
-        card = Some(obj);
+fn strip_card_id_prefix(raw: &str) -> (Option<&'static str>, &str) {
+    if let Some(rest) = raw.strip_prefix("tv_") {
+        (Some("tv"), rest)
+    } else if let Some(rest) = raw.strip_prefix("movie_") {
+        (Some("movie"), rest)
+    } else {
+        (None, raw)
     }
-    let mut c = card?;
-    let method = card_method(&c);
-    let title = card_title(&c, method);
+}
+
+fn clean_card_value(
+    card: &Value,
+    fallback_method: Option<&str>,
+    fallback_id: Option<Value>,
+    fallback_title: Option<&str>,
+    fallback_poster: Option<&str>,
+) -> Option<Value> {
+    let mut obj = if card.is_object() { card.clone() } else { json!({}) };
+    if card_id(&obj).is_none() {
+        obj["id"] = fallback_id?;
+    }
+    if card_id(&obj).is_none() {
+        return None;
+    }
+    if obj["method"].as_str().is_none_or(|m| m != "tv" && m != "movie") {
+        if let Some(m) = fallback_method.filter(|&m| m == "tv" || m == "movie") {
+            obj["method"] = json!(m);
+        }
+    }
+    let method = card_method(&obj);
+    let mut title = card_title(&obj, method);
+    if title.is_empty() {
+        if let Some(t) = fallback_title.map(str::trim).filter(|t| !t.is_empty()) {
+            if method == "tv" {
+                obj["name"] = json!(t);
+                obj["original_name"] = json!(t);
+            } else {
+                obj["title"] = json!(t);
+                obj["original_title"] = json!(t);
+            }
+            title = t.to_string();
+        }
+    }
     if title.is_empty() {
         return None;
     }
+    if obj["poster_path"].as_str().is_none_or(str::is_empty) {
+        if let Some(p) = fallback_poster.filter(|p| !p.is_empty()) {
+            obj["poster_path"] = json!(p);
+        }
+    }
     // Keep only compact fields needed by Lampa's Activity.push(full) card view.
     let mut clean = json!({
-        "id": c["id"].take(),
+        "id": obj["id"].take(),
         "method": method,
-        "source": c["source"].as_str().filter(|s| !s.is_empty()).unwrap_or("tmdb"),
+        "source": obj["source"].as_str().filter(|s| !s.is_empty()).unwrap_or("tmdb"),
     });
     for k in [
         "title",
@@ -501,14 +519,33 @@ fn parse_bookmark_card(elem: &Value) -> Option<Value> {
         "first_air_date",
         "overview",
     ] {
-        if let Some(s) = c[k].as_str().filter(|s| !s.is_empty()) {
+        if let Some(s) = obj[k].as_str().filter(|s| !s.is_empty()) {
             clean[k] = json!(s);
         }
     }
-    if let Some(v) = c["vote_average"].as_f64() {
+    if let Some(v) = obj["vote_average"].as_f64() {
         clean["vote_average"] = json!(v);
     }
     Some(clean)
+}
+
+fn parse_bookmark_card(elem: &Value) -> Option<Value> {
+    let raw = match &elem["data"] {
+        Value::Object(_) => elem["data"].clone(),
+        Value::String(s) => serde_json::from_str::<Value>(s).unwrap_or(Value::Null),
+        _ => Value::Null,
+    };
+    let fallback_id = elem["card_id"]
+        .as_i64()
+        .map(|n| json!(n))
+        .or_else(|| elem["card_id"].as_str().filter(|s| !s.is_empty()).map(|s| json!(s)));
+    clean_card_value(
+        &raw,
+        elem["card_type"].as_str(),
+        fallback_id,
+        elem["card_title"].as_str(),
+        elem["card_poster"].as_str(),
+    )
 }
 
 #[derive(Clone, Debug)]
@@ -545,90 +582,124 @@ fn parse_bookmarks(dump: &Value) -> Vec<ParsedBookmark> {
         .collect()
 }
 
-fn parse_history_notes(v: &Value) -> HashMap<String, String> {
-    let mut map = HashMap::new();
-    for item in v["history"].as_array().into_iter().flatten() {
-        let id = item["card_id"]
-            .as_i64()
-            .map(|n| n.to_string())
-            .or_else(|| item["card_id"].as_str().map(String::from));
-        let Some(id) = id else { continue };
-        let method = if item["card"]["name"].is_string() || item["card"]["first_air_date"].is_string() {
-            "tv"
-        } else {
-            "movie"
-        };
-        if let (Some(s), Some(e)) = (item["season"].as_u64(), item["episode"].as_u64()) {
-            if s > 0 && e > 0 {
-                map.entry(format!("{method}:{id}"))
-                    .or_insert_with(|| format!("С{s} · Э{e}"));
-            }
-        }
+fn make_tile(id: String, method: String, title: String, label: &str, card: Value) -> Tile {
+    let year = card["release_date"]
+        .as_str()
+        .or_else(|| card["first_air_date"].as_str())
+        .and_then(|d| d.get(..4))
+        .unwrap_or_default();
+    let meta = [label, year]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let overview = card["overview"].as_str().unwrap_or_default();
+    let sub = if overview.is_empty() {
+        meta
+    } else {
+        format!("{meta}\n{}", crate::jellyfin::clip(overview, 220))
+    };
+    let bg_raw = card["backdrop_path"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let card_raw = bg_raw
+        .clone()
+        .or_else(|| card["poster_path"].as_str().filter(|s| !s.is_empty()).map(String::from));
+    Tile {
+        id,
+        method,
+        title,
+        sub,
+        progress: 0.0,
+        card_data: card,
+        card: None,
+        bg: None,
+        card_raw,
+        bg_raw,
     }
-    map
 }
 
-fn build_tiles(bookmarks: &[ParsedBookmark], notes: &HashMap<String, String>) -> Vec<Tile> {
-    let priority = |k: &str| match k {
-        "look" => 0u8,
-        "history" => 1,
-        "continued" => 2,
-        "wath" => 3,
-        "book" => 4,
-        _ => 9,
+fn history_episode_note(item: &Value) -> Option<String> {
+    let pair = |obj: &Value| match (obj["season"].as_u64(), obj["episode"].as_u64()) {
+        (Some(s), Some(e)) if s > 0 && e > 0 => Some(format!("С{s} · Э{e}")),
+        _ => None,
     };
-    let mut ranked: Vec<&ParsedBookmark> = bookmarks.iter().filter(|b| priority(&b.kind) <= 4).collect();
-    ranked.sort_by(|a, b| priority(&a.kind).cmp(&priority(&b.kind)).then(b.time.cmp(&a.time)));
+    pair(&item["last"]).or_else(|| pair(item))
+}
+
+/// Primary Home history parser from CUB `/api/history/list?page=1&group=card`.
+fn parse_watch_history(v: &Value) -> Vec<Tile> {
+    let mut rows: Vec<(u64, usize, String, String, String, String, Value)> = v["history"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .filter_map(|(pos, item)| {
+            let watched_at = item["watched_at"]
+                .as_u64()
+                .or_else(|| item["first_at"].as_u64())
+                .unwrap_or(0);
+            let raw_id = item["card_id"].as_str().unwrap_or_default();
+            let (prefix_method, stripped) = strip_card_id_prefix(raw_id);
+            let fallback_method = item["card_type"].as_str().or(prefix_method);
+            let fallback_id = (!stripped.is_empty())
+                .then(|| json!(stripped))
+                .or_else(|| item["card_id"].as_i64().map(|n| json!(n)));
+            let card = clean_card_value(
+                &item["card"],
+                fallback_method,
+                fallback_id,
+                item["card_title"].as_str(),
+                item["card_poster"].as_str(),
+            )?;
+            let method = card_method(&card).to_string();
+            let id = card_id(&card)?;
+            let title = card_title(&card, &method);
+            let note = history_episode_note(item).unwrap_or_else(|| "История".into());
+            Some((watched_at, pos, id, method, title, note, card))
+        })
+        .collect();
+    // Sort strictly newest watched_at first; keep server order on ties.
+    rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     let mut seen = HashSet::new();
     let mut out = vec![];
-    for b in ranked {
-        let key = format!("{}:{}", b.method, b.id);
-        if !seen.insert(key.clone()) {
+    for (_, _, id, method, title, note, card) in rows {
+        if !seen.insert(format!("{method}:{id}")) {
             continue;
         }
-        let year = b.card["release_date"]
-            .as_str()
-            .or_else(|| b.card["first_air_date"].as_str())
-            .and_then(|d| d.get(..4))
-            .unwrap_or_default();
-        let label = notes
-            .get(&key)
-            .cloned()
-            .or_else(|| bookmark_genre(&b.kind).map(String::from))
-            .unwrap_or_default();
-        let meta = [label.as_str(), year]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let overview = b.card["overview"].as_str().unwrap_or_default();
-        let sub = if overview.is_empty() {
-            meta
-        } else {
-            format!("{meta}\n{}", crate::jellyfin::clip(overview, 220))
-        };
-        let bg_raw = b.card["backdrop_path"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map(String::from);
-        let card_raw = bg_raw.clone().or_else(|| {
-            b.card["poster_path"]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-        });
-        out.push(Tile {
-            id: b.id.clone(),
-            method: b.method.clone(),
-            title: b.title.clone(),
-            sub,
-            progress: 0.0,
-            card_data: b.card.clone(),
-            card: None,
-            bg: None,
-            card_raw,
-            bg_raw,
-        });
+        out.push(make_tile(id, method, title, &note, card));
+        if out.len() >= MAX_ITEMS {
+            break;
+        }
+    }
+    out
+}
+
+/// Fallback Home history builder from `bookmarks/dump` using only `type == "history"`.
+fn build_tiles_from_history(bookmarks: &[ParsedBookmark]) -> Vec<Tile> {
+    let mut ranked: Vec<(usize, &ParsedBookmark)> = bookmarks
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.kind == "history")
+        .collect();
+    // Sort strictly by timestamp desc; break ties (e.g. time == 0) in reverse dump order like Lampa.
+    ranked.sort_by(|a, b| b.1.time.cmp(&a.1.time).then(b.0.cmp(&a.0)));
+    let mut seen = HashSet::new();
+    let mut out = vec![];
+    for (_, b) in ranked {
+        let key = format!("{}:{}", b.method, b.id);
+        if !seen.insert(key) {
+            continue;
+        }
+        let label = bookmark_genre(&b.kind).unwrap_or("История");
+        out.push(make_tile(
+            b.id.clone(),
+            b.method.clone(),
+            b.title.clone(),
+            label,
+            b.card.clone(),
+        ));
         if out.len() >= MAX_ITEMS {
             break;
         }
@@ -703,7 +774,7 @@ fn build_library(bookmarks: &[ParsedBookmark]) -> Vec<Title> {
             Title::from_lampa(
                 format!("{}:{}", b.method, b.id),
                 b.title.clone(),
-                format!("{:012}", b.time),
+                format!("{:015}", b.time),
                 parts.join("   ·   "),
                 b.card["overview"].as_str().unwrap_or_default().to_string(),
                 if watching { 0.05 } else { 0.0 },
@@ -789,13 +860,18 @@ fn refresh(root: &str, cfg: &Config, force: bool) -> Result<Option<Vec<Tile>>, S
         return Ok(None);
     }
     std::fs::create_dir_all(format!("{root}{DIR}/cache")).map_err(|e| e.to_string())?;
-    let dump = cfg.get("bookmarks/dump")?;
-    let bookmarks = parse_bookmarks(&dump);
-    let notes = cfg
-        .get("history/list?page=1&group=card")
-        .map(|v| parse_history_notes(&v))
-        .unwrap_or_default();
-    let mut tiles = build_tiles(&bookmarks, &notes);
+    let mut tiles = match cfg.get("history/list?page=1&group=card") {
+        Ok(v) => parse_watch_history(&v),
+        Err(e) => {
+            crate::sdl::log(&format!("lampa history/list: {e}"));
+            vec![]
+        }
+    };
+    if tiles.is_empty() {
+        let dump = cfg.get("bookmarks/dump")?;
+        let bookmarks = parse_bookmarks(&dump);
+        tiles = build_tiles_from_history(&bookmarks);
+    }
     for t in &mut tiles {
         if let Some(raw_bg) = &t.bg_raw {
             let path = format!("{DIR}/cache/lampa-b-{}-{}.img", t.method, t.id);
@@ -814,7 +890,7 @@ fn refresh(root: &str, cfg: &Config, force: bool) -> Result<Option<Vec<Tile>>, S
             let full = format!("{root}{path}");
             if std::path::Path::new(&full).exists() {
                 t.card = Some(path);
-            } else if let Some(bytes) = download_img(raw_card, &["w500", "w342"]) {
+            } else if let Some(bytes) = download_img(raw_card, &["w342", "w300"]) {
                 if std::fs::write(&full, bytes).is_ok() {
                     t.card = Some(path);
                 }
@@ -822,15 +898,6 @@ fn refresh(root: &str, cfg: &Config, force: bool) -> Result<Option<Vec<Tile>>, S
         }
     }
     save_tiles(root, &tiles);
-    let lib_titles = build_library(&bookmarks);
-    let view = View {
-        id: VIEW_ID.into(),
-        name: VIEW_NAME.into(),
-        server: String::new(),
-    };
-    let _ = library::save_views(root, LAMPA, &[view]);
-    let _ = library::save_titles(root, LAMPA, VIEW_ID, &lib_titles);
-    let _ = library::mark_refreshed(root, LAMPA);
     Ok(Some(tiles))
 }
 
@@ -898,58 +965,95 @@ mod tests {
         assert!(lib.iter().all(|t| t.id != "movie:1"));
         let book = lib.iter().find(|t| t.id == "movie:2").unwrap();
         assert_eq!(book.genres(), &["Закладки".to_string(), "Понравилось".to_string()]);
-        let tiles = build_tiles(&parsed, &HashMap::new());
-        let no_bg = tiles.iter().find(|t| t.id == "2").unwrap();
-        assert!(no_bg.bg_raw.is_none());
-        assert_eq!(no_bg.card_raw.as_deref(), Some("/p2.jpg"));
-        let with_bg = tiles.iter().find(|t| t.id == "3").unwrap();
-        assert_eq!(with_bg.bg_raw.as_deref(), Some("/b3.jpg"));
+        let tiles = build_tiles_from_history(&parsed);
+        assert_eq!(tiles.len(), 1);
+        assert_eq!(tiles[0].id, "1");
+        assert!(tiles[0].bg_raw.is_none());
+        assert_eq!(tiles[0].card_raw.as_deref(), Some("/p1.jpg"));
     }
 
     #[test]
-    fn parses_bookmark_dump_and_builds_lampa_card_params() {
-        let dump = json!({
-            "version": 12,
-            "bookmarks": [
-                {
-                    "id": 1,
-                    "type": "wath",
-                    "time": 100,
-                    "data": "{\"id\":603,\"title\":\"Матрица\",\"original_title\":\"The Matrix\",\"release_date\":\"1999-03-31\",\"vote_average\":8.7,\"poster_path\":\"/p.jpg\",\"backdrop_path\":\"/b.jpg\",\"overview\":\"Классика\",\"source\":\"tmdb\"}"
-                },
-                {
-                    "id": 2,
-                    "type": "look",
-                    "time": 200,
-                    "data": "{\"id\":1399,\"name\":\"Игра престолов\",\"first_air_date\":\"2011-04-17\",\"vote_average\":8.4,\"poster_path\":\"/tv.jpg\"}"
-                },
-                {
-                    "id": 3,
-                    "type": "history",
-                    "time": 150,
-                    "card_id": 603,
-                    "card_type": "movie",
-                    "card_title": "Матрица",
-                    "card_poster": "/p.jpg"
-                }
-            ]
-        });
-        let parsed = parse_bookmarks(&dump);
-        assert_eq!(parsed.len(), 3);
-        let mut notes = HashMap::new();
-        notes.insert("tv:1399".into(), "С2 · Э5".into());
-        let tiles = build_tiles(&parsed, &notes);
-        assert_eq!(tiles.len(), 2);
-        assert_eq!(tiles[0].id, "1399");
+    fn watch_history_strips_prefix_sorts_dedups_and_caps_at_15() {
+        let mut history = vec![
+            json!({
+                "card_id": "movie_1403676",
+                "card_type": "movie",
+                "watched_at": 1000,
+                "card": { "id": 1403676, "title": "Код сна", "poster_path": "/p1.jpg" }
+            }),
+            json!({
+                "card_id": "tv_275593",
+                "card_type": "tv",
+                "watched_at": 5000,
+                "last": { "season": 1, "episode": 4 },
+                "season": 1,
+                "episode": 2,
+                "card": { "id": 275593, "name": "Мисс Инкогнито", "backdrop_path": "/b2.jpg", "poster_path": "/p2.jpg" }
+            }),
+            json!({
+                "card_id": "tv_275593",
+                "card_type": "tv",
+                "watched_at": 2000,
+                "card": { "id": 275593, "name": "Мисс Инкогнито" }
+            }),
+            json!({
+                "card_id": "tv_95396",
+                "card_type": "tv",
+                "watched_at": 3000,
+                "season": 2,
+                "episode": 3,
+                "card": { "id": 95396, "name": "Разделение" }
+            }),
+        ];
+        for i in 0..20 {
+            history.push(json!({
+                "card_id": format!("movie_{}", 9000 + i),
+                "card_type": "movie",
+                "watched_at": 100 + i,
+                "card": { "title": format!("Фильм {i}") }
+            }));
+        }
+        let tiles = parse_watch_history(&json!({ "history": history }));
+        assert_eq!(tiles.len(), MAX_ITEMS);
+        assert_eq!(tiles.len(), 15);
+        assert_eq!(tiles[0].id, "275593");
         assert_eq!(tiles[0].method, "tv");
-        assert!(tiles[0].sub.contains("С2 · Э5"));
-        let item = tiles[1].item(DEFAULT_APP);
+        assert_eq!(tiles[0].bg_raw.as_deref(), Some("/b2.jpg"));
+        assert!(tiles[0].sub.contains("С1 · Э4"));
+        assert_eq!(tiles[1].id, "95396");
+        assert!(tiles[1].sub.contains("С2 · Э3"));
+        assert_eq!(tiles[2].id, "1403676");
+        assert!(tiles[2].bg_raw.is_none());
+        assert_eq!(tiles[2].card_raw.as_deref(), Some("/p1.jpg"));
+        let item = tiles[2].item(DEFAULT_APP);
         assert_eq!(item.id, "lampa.tv");
-        assert_eq!(item.key, "lampa:movie:603");
-        let card = &item.params.unwrap()["lampaCard"];
-        assert_eq!(card["method"], "movie");
-        assert_eq!(card["source"], "tmdb");
-        assert_eq!(card["title"], "Матрица");
+        assert_eq!(item.key, "lampa:movie:1403676");
+        assert_eq!(item.params.unwrap()["lampaCard"]["method"], "movie");
+    }
+
+    #[test]
+    fn fallback_history_ignores_favorites_and_caps_at_15() {
+        let mut bookmarks = vec![
+            json!({ "id": 10, "type": "book", "time": 9999, "data": { "id": 1, "title": "Закладка" } }),
+            json!({ "id": 11, "type": "wath", "time": 9998, "data": { "id": 2, "title": "Позже" } }),
+            json!({ "id": 12, "type": "look", "time": 9997, "data": { "id": 3, "title": "Смотрю" } }),
+            json!({ "id": 13, "type": "history", "time": 0, "card_id": 50, "card_type": "movie", "card_title": "Старый" }),
+            json!({ "id": 14, "type": "history", "time": 0, "card_id": 51, "card_type": "movie", "card_title": "Позже в дампе" }),
+        ];
+        for i in 0..20 {
+            bookmarks.push(json!({
+                "id": 100 + i,
+                "type": "history",
+                "time": 1000 + i,
+                "card_id": 600 + i,
+                "card_type": "movie",
+                "card_title": format!("История {i}")
+            }));
+        }
+        let tiles = build_tiles_from_history(&parse_bookmarks(&json!({ "bookmarks": bookmarks })));
+        assert_eq!(tiles.len(), 15);
+        assert_eq!(tiles[0].id, "619");
+        assert!(tiles.iter().all(|t| !["1", "2", "3"].contains(&t.id.as_str())));
     }
 
     #[test]

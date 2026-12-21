@@ -595,6 +595,7 @@ pub struct Page {
     cards: HashMap<(usize, usize), Item>,
     hero: Option<Hero>,
     hero_a: f32,
+    pending_decode: bool,
     empty: Option<Tex>,
 }
 
@@ -616,6 +617,7 @@ impl Page {
             cards: HashMap::new(),
             hero: None,
             hero_a: 0.0,
+            pending_decode: false,
             empty: g.text(g.f_menu, empty_msg, 1100),
         }
     }
@@ -697,18 +699,29 @@ impl Page {
         Some((url, path))
     }
 
-    /// The posters on screen: (line, position in it, title).
+    /// The posters on screen: (line, position in it, title). Keeps VRAM bounded to the visible window.
     fn shown(&self) -> Vec<(usize, usize, usize)> {
         let mut out = vec![];
-        let first = self.cur.saturating_sub(1);
-        for (r, l) in self.lines.iter().enumerate().skip(first).take(self.cur + 3 - first) {
-            let from = if l.grid { 0 } else { l.col.saturating_sub(1) };
-            out.extend(l.idx.iter().enumerate().skip(from).take(9).map(|(c, i)| (r, c, *i)));
+        let push_line = |out: &mut Vec<(usize, usize, usize)>, r: usize, take: usize, from_col: bool| {
+            let Some(l) = self.lines.get(r) else { return };
+            if l.grid {
+                out.extend(l.idx.iter().enumerate().map(|(c, i)| (r, c, *i)));
+            } else {
+                let from = if from_col { l.col.saturating_sub(1) } else { l.col };
+                out.extend(l.idx.iter().enumerate().skip(from).take(take).map(|(c, i)| (r, c, *i)));
+            }
+        };
+        if self.cur > 0 && (self.scroll - self.lines[self.cur].top).abs() > 8.0 {
+            push_line(&mut out, self.cur - 1, 7, false);
+        }
+        push_line(&mut out, self.cur, 8, true);
+        if self.cur + 1 < self.lines.len() {
+            push_line(&mut out, self.cur + 1, 7, false);
         }
         out
     }
 
-    /// The pictures to fetch: the focused backdrop, then the posters on screen and a line around them.
+    /// The pictures to fetch: the focused backdrop, then up to 12 visible posters (current row first).
     pub fn wanted(&self) -> Vec<(String, String)> {
         let pic = |t: &Title, backdrop: bool| {
             let tag = if backdrop {
@@ -718,12 +731,17 @@ impl Page {
             }?;
             Some((self.src.url(&t.id, backdrop, tag)?, Self::path(self.pre, t, backdrop)?))
         };
-        let shown = self.shown().into_iter().map(|(_, _, i)| (&self.titles[i], false));
-        self.title()
-            .map(|t| (t, true))
+        let mut ordered = self.shown();
+        ordered.retain(|(r, _, _)| *r == self.cur || *r == self.cur + 1);
+        ordered.sort_by_key(|(r, _, _)| usize::from(*r != self.cur));
+        let posters = ordered
             .into_iter()
-            .chain(shown)
-            .filter_map(|(t, b)| pic(t, b))
+            .filter_map(|(_, _, i)| pic(&self.titles[i], false))
+            .take(12);
+        self.title()
+            .and_then(|t| pic(t, true))
+            .into_iter()
+            .chain(posters)
             .collect()
     }
 
@@ -754,6 +772,7 @@ impl Page {
     pub fn sleep(&mut self) {
         self.cards.clear();
         self.hero = None;
+        self.pending_decode = false;
         for l in &mut self.lines {
             l.head_tex = None;
         }
@@ -807,7 +826,7 @@ impl Page {
             let on = active && *r == self.cur && self.lines[*r].col == *c;
             anim |= ease(&mut it.focus, f32::from(on), dt, 14.0);
         }
-        anim
+        anim || self.pending_decode
     }
 
     pub fn draw(&mut self, g: &Gfx) {
@@ -843,7 +862,9 @@ impl Page {
         self.cards
             .retain(|(r, c), _| shown.iter().any(|s| (s.0, s.1) == (*r, *c)));
         let mut focused = vec![];
-        for r in self.cur.saturating_sub(1)..(self.cur + 3).min(self.lines.len()) {
+        let mut decode_budget = 2usize;
+        self.pending_decode = false;
+        for r in self.cur.saturating_sub(1)..(self.cur + 2).min(self.lines.len()) {
             let l = &mut self.lines[r];
             let y = ROW_Y + l.top - self.scroll;
             let a = clamp(1.0 - (self.scroll - l.top) / (l.height() * 0.6), 0.0, 1.0);
@@ -888,14 +909,14 @@ impl Page {
                 if it.focus > 0.01 {
                     focused.push(((r, c), x, cy, a));
                 } else {
-                    g.card(it, CARD, x, cy, a, 0.0);
+                    self.pending_decode |= g.card_budget(it, CARD, x, cy, a, 0.0, &mut decode_budget);
                 }
             }
         }
         // Drawn last, so the grown poster overlaps its neighbours.
         for (k, x, y, a) in focused {
             if let Some(it) = self.cards.get_mut(&k) {
-                g.card(it, CARD, x, y, a, 0.0);
+                self.pending_decode |= g.card_budget(it, CARD, x, y, a, 0.0, &mut decode_budget);
             }
         }
     }
@@ -1002,8 +1023,37 @@ mod tests {
             cards: HashMap::new(),
             hero: None,
             hero_a: 0.0,
+            pending_decode: false,
             empty: None,
         }
+    }
+
+    #[test]
+    fn shown_window_stays_bounded_on_large_lampa_library() {
+        let mut titles = vec![];
+        for i in 0..100 {
+            let mut x = t(i, &["Закладки", "Позже", "Смотрю"], false);
+            x.added = format!("{:015}", 1000 + i);
+            titles.push(x);
+        }
+        let p = Page {
+            pre: LAMPA,
+            src: Source::None,
+            lines: lines(&titles, true, true),
+            titles,
+            cur: 1,
+            scroll: lines(&[], true, true).len() as f32,
+            cards: HashMap::new(),
+            hero: None,
+            hero_a: 0.0,
+            pending_decode: false,
+            empty: None,
+        };
+        let mut settled = p;
+        settled.scroll = settled.lines[settled.cur].top;
+        assert!(settled.shown().len() <= 15);
+        settled.scroll -= 40.0;
+        assert!(settled.shown().len() <= 22);
     }
 
     #[test]

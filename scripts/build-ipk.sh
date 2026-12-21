@@ -18,8 +18,8 @@ if [[ ! -f "${PAYLOAD_SRC}/tvlauncher" ]]; then
 fi
 
 rm -rf "$STAGE"
-APP_DIR="${STAGE}/data/usr/palm/applications/${APP_ID}"
-mkdir -p "${STAGE}/control" "${APP_DIR}/payload/lib" "${APP_DIR}/payload/hbr"
+APP_DIR="${STAGE}/app"
+mkdir -p "${APP_DIR}/payload/lib" "${APP_DIR}/payload/hbr"
 
 cat > "${APP_DIR}/appinfo.json" <<EOF
 {
@@ -47,21 +47,121 @@ cp -f "${PAYLOAD_SRC}/lib/"* "${APP_DIR}/payload/lib/"
 cp -f "${PAYLOAD_SRC}/hbr/"* "${APP_DIR}/payload/hbr/"
 printf '%s\n' "$VERSION" > "${APP_DIR}/payload/VERSION"
 
-cat > "${STAGE}/control/control" <<EOF
-Package: ${APP_ID}
-Version: ${VERSION}
-Section: misc
-Priority: optional
-Architecture: arm
-Maintainer: vlad-sumkin
-Description: Russian Android TV-style Home launcher for rooted LG webOS TVs (Bolli YouTube, Litefin, Lampa/CUB).
-EOF
+python3 - "$VERSION" "$APP_ID" "$APP_DIR" "$IPK_PATH" <<'PY'
+import io, json, os, stat, sys, tarfile, time
+from pathlib import Path
 
-printf '2.0\n' > "${STAGE}/debian-binary"
-tar -C "${STAGE}/control" --owner=0 --group=0 -czf "${STAGE}/control.tar.gz" .
-tar -C "${STAGE}/data" --owner=0 --group=0 -czf "${STAGE}/data.tar.gz" .
-rm -f "$IPK_PATH"
-(cd "$STAGE" && ar rc "../${IPK_FILE}" debian-binary control.tar.gz data.tar.gz)
+version, app_id, app_dir_s, ipk_path_s = sys.argv[1:]
+app_dir = Path(app_dir_s)
+ipk_path = Path(ipk_path_s)
+mtime = int(time.time())
+
+AR_MAGIC = b"!<arch>\n"
+EXPECTED_MEMBERS = ("debian-binary", "control.tar.gz", "data.tar.gz")
+
+def make_tar_dir(arcname):
+    info = tarfile.TarInfo(arcname)
+    info.type = tarfile.DIRTYPE
+    info.mode = 0o775
+    info.uid = 0
+    info.gid = 5000
+    info.mtime = mtime
+    return info
+
+def add_bytes(tf, arcname, data, mode):
+    info = tarfile.TarInfo(arcname)
+    info.mode = mode
+    info.uid = 0
+    info.gid = 5000
+    info.mtime = mtime
+    info.size = len(data)
+    tf.addfile(info, io.BytesIO(data))
+    return len(data)
+
+def ensure_dirs(tf, seen, rel):
+    acc = "."
+    for part in (p for p in rel.split("/") if p):
+        acc = f"{acc}/{part}"
+        arc = acc + "/"
+        if arc not in seen:
+            seen.add(arc)
+            tf.addfile(make_tar_dir(arc))
+
+def add_tree(tf, seen, src, dest_rel):
+    total = 0
+    ensure_dirs(tf, seen, dest_rel)
+    for root, dirs, files in os.walk(src):
+        dirs.sort()
+        files.sort()
+        sub = Path(root).relative_to(src)
+        cur = dest_rel if str(sub) == "." else f"{dest_rel}/{sub.as_posix()}"
+        ensure_dirs(tf, seen, cur)
+        for name in files:
+            fp = Path(root) / name
+            data = fp.read_bytes()
+            mode = 0o755 if (stat.S_IMODE(fp.stat().st_mode) & 0o111) else 0o644
+            total += add_bytes(tf, f"./{cur}/{name}", data, mode)
+    return total
+
+def ar_member(name, data):
+    hdr = f"{name:<16}{mtime:<12}{0:<6}{0:<6}{100644:<8}{len(data):<10}`\n".encode("ascii")
+    assert len(hdr) == 60
+    return hdr + data + (b"\n" if len(data) % 2 else b"")
+
+data_buf = io.BytesIO()
+seen = set()
+with tarfile.open(fileobj=data_buf, mode="w:gz", format=tarfile.USTAR_FORMAT) as tf:
+    total_bytes = add_tree(tf, seen, app_dir, f"usr/palm/applications/{app_id}")
+    pkg_rel = f"usr/palm/packages/{app_id}"
+    ensure_dirs(tf, seen, pkg_rel)
+    pkg_info = (json.dumps({"id": app_id, "version": version, "app": app_id}, indent=2) + "\n").encode("utf-8")
+    total_bytes += add_bytes(tf, f"./{pkg_rel}/packageinfo.json", pkg_info, 0o644)
+
+control_txt = (
+    f"Package: {app_id}\n"
+    f"Version: {version}\n"
+    "Section: misc\n"
+    "Priority: optional\n"
+    "Architecture: arm\n"
+    f"Installed-Size: {total_bytes}\n"
+    "Maintainer: vlad-sumkin\n"
+    "Description: Russian Android TV-style Home launcher for rooted LG webOS TVs (Bolli YouTube, Litefin, Lampa/CUB).\n"
+    "webOS-Package-Format-Version: 2\n"
+    "webOS-Packager-Version: 1.0.0\n"
+).encode("utf-8")
+
+ctrl_buf = io.BytesIO()
+with tarfile.open(fileobj=ctrl_buf, mode="w:gz", format=tarfile.USTAR_FORMAT) as tf:
+    add_bytes(tf, "./control", control_txt, 0o644)
+
+out = bytearray(AR_MAGIC)
+out += ar_member("debian-binary", b"2.0\n")
+out += ar_member("control.tar.gz", ctrl_buf.getvalue())
+out += ar_member("data.tar.gz", data_buf.getvalue())
+ipk_path.write_bytes(bytes(out))
+
+# Verify webOS IPK container structure
+raw = ipk_path.read_bytes()
+assert raw.startswith(AR_MAGIC)
+off, order, members = len(AR_MAGIC), [], {}
+while off < len(raw):
+    hdr = raw[off:off+60]
+    assert len(hdr) == 60 and hdr[58:60] == b"`\n"
+    nm = hdr[0:16].decode("ascii").rstrip()
+    assert not nm.endswith("/"), f"GNU ar slash rejected by webOS: {nm}"
+    sz = int(hdr[48:58].decode("ascii").strip())
+    order.append(nm)
+    members[nm] = raw[off+60:off+60+sz]
+    off += 60 + sz + (sz % 2)
+assert tuple(order) == EXPECTED_MEMBERS, f"Bad members: {order}"
+assert members["debian-binary"] == b"2.0\n"
+with tarfile.open(fileobj=io.BytesIO(members["data.tar.gz"]), mode="r:gz") as arc:
+    for m in arc.getmembers():
+        assert m.uid == 0 and m.gid == 5000, f"Bad uid/gid on {m.name}"
+        if m.isdir():
+            assert m.mode == 0o775, f"Bad dir mode on {m.name}: {oct(m.mode)}"
+print(f"Verified webOS IPK container: {ipk_path} ({len(raw)} bytes)")
+PY
 
 SHA256="$(sha256sum "$IPK_PATH" | awk '{print $1}')"
 BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"

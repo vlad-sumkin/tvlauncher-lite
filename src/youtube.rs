@@ -294,10 +294,10 @@ pub struct Tile {
 }
 
 impl Tile {
-    pub fn item(&self) -> Item {
+    pub fn item(&self, app: &str) -> Item {
         let mut it = Item::new(
             format!("yt:{}", self.id),
-            APP.into(),
+            app.into(),
             Kind::Watch,
             Some(self.title.clone()),
         );
@@ -312,17 +312,17 @@ impl Tile {
             b: 40,
             a: 255,
         };
-        // The app is asked both ways: webosbrew's youtube-webos reads `contentTarget`, Home Assistant sends `contentId`.
+        // Both `contentTarget` and `target` / `contentId` are passed so stock YouTube, AdFree and Bolli YouTube work.
         let v = format!("v={}", self.id);
-        it.params = Some(json!({ "contentTarget": v, "contentId": v }));
+        it.params = Some(json!({ "contentTarget": v, "contentId": v, "target": v }));
         it
     }
 }
 
-pub fn search_item(key: String, query: &str) -> Item {
-    let mut it = Item::new(key, APP.into(), Kind::App, None);
+pub fn search_item(key: String, query: &str, app: &str) -> Item {
+    let mut it = Item::new(key, app.into(), Kind::App, None);
     let target = format!("q={}", crate::plex::encode(query));
-    // inAppSearchParams uses contentTarget on stock LG YouTube, but target on YouTube AdFree.
+    // inAppSearchParams uses contentTarget on stock LG YouTube, but target on YouTube AdFree / Bolli YouTube.
     it.params = Some(json!({ "contentTarget": target, "target": target }));
     it
 }
@@ -589,8 +589,12 @@ mod tests {
 
     #[test]
     fn recap_search_asks_the_youtube_app_for_results_not_a_video() {
-        let it = search_item("jf:s1".into(), "Été & Friends season 1 recap official");
-        assert_eq!(it.id, APP);
+        let it = search_item(
+            "jf:s1".into(),
+            "Été & Friends season 1 recap official",
+            "org.bolli.youtube",
+        );
+        assert_eq!(it.id, "org.bolli.youtube");
         assert_eq!(it.key, "jf:s1");
         let query = "q=%C3%89t%C3%A9%20%26%20Friends%20season%201%20recap%20official";
         assert_eq!(it.params.unwrap(), json!({"contentTarget": query, "target": query}));
@@ -599,7 +603,7 @@ mod tests {
     #[test]
     fn a_tile_opens_the_youtube_app_with_the_video() {
         let v: Value = serde_json::from_str(SAMPLE).unwrap();
-        let it = parse_tiles(&v)[0].item();
+        let it = parse_tiles(&v)[0].item(APP);
         assert_eq!(it.id, "youtube.leanback.v4");
         assert_eq!(it.params.unwrap()["contentTarget"], "v=fcnDmrtj6Sk");
     }

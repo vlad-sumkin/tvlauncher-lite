@@ -56,11 +56,11 @@ impl Status {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Missing => "Not in your library",
-            Self::Pending => "Requested · awaiting approval",
-            Self::Processing => "Request processing",
-            Self::Partial => "Some seasons available",
-            Self::Available => "Available",
+            Self::Missing => "Нет в библиотеке",
+            Self::Pending => "Запрошено · ожидание",
+            Self::Processing => "Обрабатывается",
+            Self::Partial => "Доступны не все сезоны",
+            Self::Available => "Доступно",
         }
     }
 
@@ -384,10 +384,10 @@ impl Server {
             .take(2)
         {
             if let Ok(titles) = self.related(key) {
-                rows.push(Row(format!("Because you watched {name}"), titles));
+                rows.push(Row(format!("Потому что вы смотрели {name}"), titles));
             }
         }
-        rows.push(Row("Trending".into(), trending));
+        rows.push(Row("В тренде".into(), trending));
         Ok(rows)
     }
 

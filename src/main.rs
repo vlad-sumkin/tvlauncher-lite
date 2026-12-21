@@ -18,6 +18,7 @@ mod icons;
 mod iptv;
 mod jellyfin;
 mod keyboard;
+mod lampa;
 mod lang;
 mod library;
 mod lifecycle;

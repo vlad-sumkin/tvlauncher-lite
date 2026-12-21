@@ -222,7 +222,7 @@ impl Luna {
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or("Unavailable")
+                .unwrap_or("Недоступно")
                 .to_string()
         })
     }
@@ -436,7 +436,11 @@ fn inputs_from_bytes(out: &[u8]) -> Vec<Item> {
             let port = o["port"].as_i64().unwrap_or(0);
             let mut sub = format!(
                 "HDMI {port} · {}",
-                if it.connected { "Connected" } else { "Nothing connected" }
+                if it.connected {
+                    "Подключено"
+                } else {
+                    "Не подключено"
+                }
             );
             for d in o["subList"].as_array().into_iter().flatten() {
                 if let Some(n) = s(d, "osdName").filter(|n| *n != it.title && !sub.contains(n.as_str())) {
@@ -472,6 +476,8 @@ pub struct Prefs {
     /// The app that opens a Jellyfin item.
     pub jf_app: Option<String>,
     pub plex_app: Option<String>,
+    pub yt_app: Option<String>,
+    pub lampa_app: Option<String>,
     /// Groups of LG's ads and telemetry kept off while this is Home (see `debloat.sh`).
     pub debloat: Vec<String>,
     /// Channels in the TV tab's Favourites, by `iptv::Channel::key`.
@@ -481,7 +487,7 @@ pub struct Prefs {
     pub tabs_off: Vec<String>,
     /// Names the user gave tabs, by the same keys.
     pub tab_names: BTreeMap<String, String>,
-    /// The Continue watching rows turned off: "jellyfin", "plex".
+    /// The Continue watching rows turned off: "jellyfin", "plex", "lampa".
     pub rows_off: Vec<String>,
     /// Jellyfin titles play in the launcher's own player rather than the Jellyfin app.
     pub jf_player: bool,
@@ -529,10 +535,10 @@ impl Default for Look {
 
 /// The groups `debloat.sh` knows, with what each stops.
 pub const DEBLOAT: [(&str, &str); 4] = [
-    ("ads", "Block ads"),
-    ("tracking", "Block viewing tracking"),
-    ("logs", "Stop telemetry logs"),
-    ("suggestions", "Stop suggestions"),
+    ("ads", "Блокировка рекламы"),
+    ("tracking", "Запрет отслеживания"),
+    ("logs", "Отключить телеметрию"),
+    ("suggestions", "Отключить рекомендации LG"),
 ];
 
 impl Prefs {
@@ -567,6 +573,8 @@ impl Prefs {
             jf_server: v["jfServer"].as_str().map(String::from),
             jf_app: v["jfApp"].as_str().map(String::from),
             plex_app: v["plexApp"].as_str().map(String::from),
+            yt_app: v["ytApp"].as_str().map(String::from),
+            lampa_app: v["lampaApp"].as_str().map(String::from),
             debloat: list("debloat"),
             tv_favs: list("tvFavs"),
             tabs: list("tabs"),
@@ -626,7 +634,7 @@ impl Prefs {
 
     fn write(&self) -> std::io::Result<()> {
         let body =
-            json!({ "hidden": self.hidden, "order": self.order, "pinned": self.pinned, "dismissed": self.dismissed, "snoozed": self.snoozed, "jfServer": self.jf_server, "jfApp": self.jf_app, "plexApp": self.plex_app, "debloat": self.debloat, "tvFavs": self.tv_favs, "tabs": self.tabs, "tabsOff": self.tabs_off, "tabNames": self.tab_names, "rowsOff": self.rows_off, "jfPlayer": self.jf_player, "lossless": self.lossless, "direct": self.direct, "maxMbps": self.max_mbps, "audioLang": self.audio_lang, "subMode": self.sub_mode, "subLang": self.sub_lang, "libSort": self.lib_sort, "libLang": self.lib_lang, "nextEp": self.next_ep, "subSize": self.look.sub_size, "subPos": self.look.sub_pos, "subBg": self.look.sub_bg, "subColor": self.look.sub_color, "skipBy": self.look.skip })
+            json!({ "hidden": self.hidden, "order": self.order, "pinned": self.pinned, "dismissed": self.dismissed, "snoozed": self.snoozed, "jfServer": self.jf_server, "jfApp": self.jf_app, "plexApp": self.plex_app, "ytApp": self.yt_app, "lampaApp": self.lampa_app, "debloat": self.debloat, "tvFavs": self.tv_favs, "tabs": self.tabs, "tabsOff": self.tabs_off, "tabNames": self.tab_names, "rowsOff": self.rows_off, "jfPlayer": self.jf_player, "lossless": self.lossless, "direct": self.direct, "maxMbps": self.max_mbps, "audioLang": self.audio_lang, "subMode": self.sub_mode, "subLang": self.sub_lang, "libSort": self.lib_sort, "libLang": self.lib_lang, "nextEp": self.next_ep, "subSize": self.look.sub_size, "subPos": self.look.sub_pos, "subBg": self.look.sub_bg, "subColor": self.look.sub_color, "skipBy": self.look.skip })
                 .to_string();
         let tmp = format!("{}.tmp", self.path);
         std::fs::write(&tmp, body).and_then(|()| std::fs::rename(&tmp, &self.path))

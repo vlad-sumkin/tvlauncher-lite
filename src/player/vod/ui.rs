@@ -78,14 +78,14 @@ pub fn fkey() -> Option<Fk> {
 
 /// The choices of Options: subtitle sizes (pixels), how far above the usual place they stand, their colours (pure
 /// white is harsh on an HDR picture) and the skip steps.
-pub const SIZES: [(&str, c_int); 4] = [("Small", 36), ("Normal", 44), ("Large", 56), ("Huge", 68)];
-pub const RAISES: [(&str, f32); 3] = [("Low", 0.0), ("Higher", 90.0), ("Highest", 180.0)];
+pub const SIZES: [(&str, c_int); 4] = [("Малый", 36), ("Обычный", 44), ("Крупный", 56), ("Огромный", 68)];
+pub const RAISES: [(&str, f32); 3] = [("Низко", 0.0), ("Выше", 90.0), ("Очень высоко", 180.0)];
 pub const COLORS: [(&str, u8); 5] = [
-    ("White", 255),
-    ("Grey 85 %", 217),
-    ("Grey 70 %", 179),
-    ("Grey 55 %", 140),
-    ("Grey 40 %", 102),
+    ("Белый", 255),
+    ("Серый 85%", 217),
+    ("Серый 70%", 179),
+    ("Серый 55%", 140),
+    ("Серый 40%", 102),
 ];
 pub const SKIPS: [i64; 5] = [5, 10, 15, 30, 60];
 
@@ -193,11 +193,11 @@ pub enum Btn {
 impl Btn {
     fn label(self) -> &'static str {
         match self {
-            Btn::Subs => "Subtitles",
-            Btn::Audio => "Audio",
+            Btn::Subs => "Субтитры",
+            Btn::Audio => "Аудио",
             Btn::Chapters => "Chapters",
-            Btn::Options => "Options",
-            Btn::Info => "Info",
+            Btn::Options => "Настройки",
+            Btn::Info => "Инфо",
         }
     }
 
@@ -317,7 +317,7 @@ impl Osd {
             clock: Label::default(),
             ends: Label::default(),
             delta: Label::default(),
-            up_hint: g.text(g.f_label, "Up to seek bar", 0),
+            up_hint: g.text(g.f_label, "Вверх — перемотка", 0),
             status: None,
             chapters: it.chapters.clone(),
             chapter: (None, None),
@@ -398,7 +398,7 @@ impl Osd {
                 self.backdrop_tex = s.and_then(|s| Tex::new(g.ren, &s)).map(|t| (t, Instant::now()));
             }
             let label = if self.started.elapsed() < Duration::from_secs(8) {
-                "Starting playback"
+                "Запуск воспроизведения"
             } else {
                 stage
             };
@@ -601,7 +601,7 @@ impl Osd {
         }
         if self.total_s > 0 && seeking.is_none() {
             let left = (self.total_s - shown).max(0);
-            let text = format!("Ends at {}", hm(wall_time + left));
+            let text = format!("Закончится в {}", hm(wall_time + left));
             if let Some(t) = self.ends.set(g, g.f_small, &text) {
                 g.put(Some(t), x, button_y + 18.0, DIM, 1.0);
             }
@@ -714,8 +714,8 @@ impl UpCard {
             head: g.text(g.f_label, "UP NEXT", 0),
             name: g.text(g.f_row, &crate::jellyfin::clip(&next.name, 34), 0),
             sub: g.text(g.f_sub, &crate::jellyfin::clip(&next.sub, 40), 0),
-            play: g.text(g.f_label, "Play now", 0),
-            watch: credits.then(|| g.text(g.f_label, "Watch credits", 0)).flatten(),
+            play: g.text(g.f_label, "Смотреть сейчас", 0),
+            watch: credits.then(|| g.text(g.f_label, "Смотреть титры", 0)).flatten(),
             left: Label::default(),
             focus: 0,
         }
@@ -1288,7 +1288,7 @@ fn sub_rows<'a>(
         "Commentary" => 4,
         _ => 3,
     };
-    let mut rows = vec![("Off".to_string(), None, pick(None), cur.is_none())];
+    let mut rows = vec![("Выкл.".to_string(), None, pick(None), cur.is_none())];
     for l in langs {
         let name = match crate::lang::name(l) {
             n if n.is_empty() => "Other".to_string(),
@@ -1349,7 +1349,15 @@ impl Menu {
             btn,
             second: false,
             title: g.text(g.f_menu, btn.label(), 0),
-            hint: g.text(g.f_small, if hint.is_empty() { "Back to close" } else { hint }, 0),
+            hint: g.text(
+                g.f_small,
+                if hint.is_empty() {
+                    "Назад — закрыть"
+                } else {
+                    hint
+                },
+                0,
+            ),
             rows,
             sel,
         }
@@ -1361,8 +1369,8 @@ impl Menu {
             let value = c
                 .second
                 .and_then(|s| t.subtitle(s))
-                .map_or_else(|| "Off".into(), SubRow::describe);
-            rows.insert(0, ("Second subtitles".into(), Some(value), Pick::SecondMenu, false));
+                .map_or_else(|| "Выкл.".into(), SubRow::describe);
+            rows.insert(0, ("Вторые субтитры".into(), Some(value), Pick::SecondMenu, false));
         }
         Menu::build(g, Btn::Subs, "", rows, sel)
     }
@@ -1372,11 +1380,11 @@ impl Menu {
         let mut m = Menu::build(
             g,
             Btn::Subs,
-            "Shown at the top   ·   Back to subtitles",
+            "Сверху экрана   ·   Назад — к субтитрам",
             sub_rows(candidates, lead, c.second, true),
             None,
         );
-        m.title = g.text(g.f_menu, "Second subtitles", 0);
+        m.title = g.text(g.f_menu, "Вторые субтитры", 0);
         m.second = true;
         m
     }
@@ -1415,33 +1423,40 @@ impl Menu {
         };
         let rows = vec![
             (
-                "Subtitle size".into(),
+                "Размер субтитров".into(),
                 Some(SIZES[look.sub_size].0.into()),
                 Pick::Opt(Opt::Size),
                 false,
             ),
             (
-                "Subtitle position".into(),
+                "Положение субтитров".into(),
                 Some(RAISES[look.sub_pos].0.into()),
                 Pick::Opt(Opt::Raise),
                 false,
             ),
             (
-                "Subtitle colour".into(),
+                "Цвет субтитров".into(),
                 Some(COLORS[look.sub_color].0.into()),
                 Pick::Opt(Opt::Color),
                 false,
             ),
             (
-                "Subtitle background".into(),
-                Some(if look.sub_bg { "Box" } else { "Outline" }.into()),
+                "Фон субтитров".into(),
+                Some(
+                    if look.sub_bg {
+                        "Подложка"
+                    } else {
+                        "Контур"
+                    }
+                    .into(),
+                ),
                 Pick::Opt(Opt::Bg),
                 false,
             ),
-            ("Subtitle timing".into(), Some(delay), Pick::Opt(Opt::Delay), false),
+            ("Задержка субтитров".into(), Some(delay), Pick::Opt(Opt::Delay), false),
             (
-                "Skip by".into(),
-                Some(format!("{} s", SKIPS[look.skip])),
+                "Шаг перемотки".into(),
+                Some(format!("{} с", SKIPS[look.skip])),
                 Pick::Opt(Opt::Skip),
                 false,
             ),
@@ -1449,7 +1464,7 @@ impl Menu {
         Menu::build(
             g,
             Btn::Options,
-            "Left / Right to change   ·   Back to close",
+            "Влево / Вправо — изменить   ·   Назад — закрыть",
             rows,
             sel.or(Some(0)),
         )
@@ -1457,7 +1472,7 @@ impl Menu {
 
     /// What can be done (`page`: the name of the title's page, "Go to series"), then facts about what plays.
     pub fn info(g: &Gfx, page: &str, lines: Vec<(String, String)>, sel: Option<usize>) -> Menu {
-        let mut rows: Vec<RowSpec> = vec![("Play from the beginning".into(), None, Pick::Restart, false)];
+        let mut rows: Vec<RowSpec> = vec![("Смотреть с начала".into(), None, Pick::Restart, false)];
         rows.push((page.into(), None, Pick::Page, false));
         rows.extend(lines.into_iter().map(|(k, v)| (k, Some(v), Pick::Line, false)));
         Menu::build(g, Btn::Info, "", rows, sel)

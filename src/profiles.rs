@@ -25,6 +25,14 @@ impl Role {
             Self::Kid => "Kid",
         }
     }
+
+    pub fn display_label(self) -> &'static str {
+        match self {
+            Self::Manager => "Администратор",
+            Self::Adult => "Взрослый",
+            Self::Kid => "Детский",
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -72,7 +80,7 @@ pub fn load(root: &str) -> io::Result<Vec<Profile>> {
     let bytes = match fs::read(format!("{root}{DIR}/profiles.json")) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Ok(vec![Profile::new(0, "Owner".into(), Role::Manager)])
+            return Ok(vec![Profile::new(0, "Владелец".into(), Role::Manager)])
         }
         Err(e) => return Err(e),
     };

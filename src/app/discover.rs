@@ -178,9 +178,9 @@ impl Deck {
     fn draw(&mut self, g: &Gfx, related: bool, active: bool, images: &HashMap<String, Option<Surf>>) {
         if self.rows.is_empty() {
             let msg = if self.loading {
-                "Loading suggestions…"
+                "Загрузка рекомендаций…"
             } else {
-                "No suggestions to show"
+                "Нет рекомендаций для показа"
             };
             g.put(g.text(g.f_title, msg, 0).as_ref(), MARGIN, 260.0, TEXT, 1.0);
             return;
@@ -199,7 +199,7 @@ impl Deck {
                 g.f_label,
                 &format!(
                     "{}{}{} · {}",
-                    if title.key.0 { "Series" } else { "Film" },
+                    if title.key.0 { "Сериал" } else { "Фильм" },
                     if title.year.is_empty() { "" } else { " · " },
                     title.year,
                     title.status.label()
@@ -272,11 +272,16 @@ impl TitlePage {
         if title.can_request() {
             actions.push((
                 Action::Request(title.key, None, title.name.clone()),
-                if title.key.0 { "Choose a season" } else { "Request film" }.into(),
+                if title.key.0 {
+                    "Выбрать сезон"
+                } else {
+                    "Запросить фильм"
+                }
+                .into(),
             ));
         }
         tracking(watcharr, history, title.key, &title.name, &mut actions);
-        actions.push((Action::Hide(title.key), "Not interested".into()));
+        actions.push((Action::Hide(title.key), "Не интересует".into()));
         self.focus = self
             .actions
             .get(self.focus)
@@ -295,7 +300,7 @@ impl TitlePage {
         const WRAP: u32 = (W - MARGIN - X) as u32;
         let title = &self.title;
         if self.text.is_empty() {
-            let mut meta = vec![if title.key.0 { "Series" } else { "Film" }];
+            let mut meta = vec![if title.key.0 { "Сериал" } else { "Фильм" }];
             if !title.year.is_empty() {
                 meta.push(&title.year);
             }
@@ -315,9 +320,9 @@ impl TitlePage {
                 .or_else(|| g.text(g.f_title, &heading, WRAP));
             let synopsis = if overview.is_empty() {
                 if self.loading {
-                    "Loading synopsis…"
+                    "Загрузка описания…"
                 } else {
-                    "No synopsis available"
+                    "Описание недоступно"
                 }
                 .into()
             } else {
@@ -330,7 +335,7 @@ impl TitlePage {
                 (g.text(g.f_sub, &synopsis, WRAP), TEXT, 28.0),
             ];
             if let Some(d) = self.details.as_ref().filter(|d| !d.cast.is_empty()) {
-                let cast = format!("Starring {}", jellyfin::clip(&d.cast, 118));
+                let cast = format!("В ролях: {}", jellyfin::clip(&d.cast, 118));
                 self.text.push((g.text(g.f_label, &cast, WRAP), DIM, 0.0));
             }
             self.poster.item.label = g.text(g.f_row, &jellyfin::clip(&title.name, 38), 320);
@@ -447,7 +452,7 @@ impl Discovery {
                         seerr
                             .unwrap()
                             .related(key)
-                            .map(|titles| vec![Row(format!("More like {name}"), titles)]),
+                            .map(|titles| vec![Row(format!("Похожее на {name}"), titles)]),
                     ),
                     Job::Details(key) => Reply::Details(key, seerr.unwrap().details(key)),
                     Job::Translate(key) => Reply::Translation(key, seerr.unwrap().translation(key, &lib_lang)),
@@ -640,17 +645,17 @@ impl App {
         let config = Config::load(&self.profile_root);
         Service::ALL.into_iter().map(move |service| Entry {
             act: Act::Discovery(service),
-            title: format!("{} account", service.name()),
+            title: format!("Аккаунт {}", service.name()),
             desc: match service {
-                Service::Seerr => "Show Discover recommendations and request titles.",
-                Service::Watcharr => "Use this profile’s watched history and ratings in Discover.",
+                Service::Seerr => "Рекомендации и запросы фильмов/сериалов в разделе «Обзор».",
+                Service::Watcharr => "Учитывать историю просмотров и оценки в разделе «Обзор».",
             }
             .into(),
             value: Value::Text(
                 if config.as_ref().and_then(|c| c.server(service)).is_some() {
-                    "Signed in"
+                    "Вход выполнен"
                 } else {
-                    "Sign in"
+                    "Войти"
                 }
                 .into(),
             ),
@@ -664,15 +669,15 @@ impl App {
         let mut options = vec![
             (
                 Opt::LinkDiscovery(service, false),
-                format!("Sign in with a {} account", service.name()),
+                format!("Войти через аккаунт {}", service.name()),
             ),
-            (Opt::LinkDiscovery(service, true), "Sign in with Jellyfin".into()),
+            (Opt::LinkDiscovery(service, true), "Войти через Jellyfin".into()),
         ];
         if Config::load(&self.profile_root)
             .and_then(|c| c.server(service).map(|_| ()))
             .is_some()
         {
-            options.push((Opt::UnlinkDiscovery(service), "Disconnect from this profile".into()));
+            options.push((Opt::UnlinkDiscovery(service), "Отключить от этого профиля".into()));
         }
         self.show_menu(service.name(), options, 0);
     }
@@ -686,7 +691,7 @@ impl App {
         self.ask(
             Ask::Discovery(Link::Address(service, jellyfin)),
             &format!("{} server", service.name()),
-            "Enter the server address. Use HTTPS when available.",
+            "Введите адрес сервера (желательно HTTPS).",
             "https://",
             address,
         );
@@ -707,7 +712,7 @@ impl App {
                     self.ask(
                         Ask::Discovery(Link::Address(service, jellyfin)),
                         &format!("{} server", service.name()),
-                        "Enter a valid HTTP or HTTPS server address.",
+                        "Введите корректный HTTP или HTTPS адрес сервера.",
                         "https://",
                         &address,
                     );
@@ -734,8 +739,8 @@ impl App {
                 self.ask(
                     Ask::Discovery(Link::Password(service, jellyfin, base, user.into())),
                     &format!("{} sign-in", service.name()),
-                    "Your password is not saved.",
-                    "Password",
+                    "Пароль не сохраняется.",
+                    "Пароль",
                     "",
                 );
             }
@@ -752,8 +757,8 @@ impl App {
                     }
                 });
                 self.show_menu(
-                    &format!("Signing in to {}…", service.name()),
-                    vec![(Opt::CancelDiscoveryLink, "Cancel".into())],
+                    &format!("Вход в {}…", service.name()),
+                    vec![(Opt::CancelDiscoveryLink, "Отмена".into())],
                     0,
                 );
             }
@@ -778,7 +783,7 @@ impl App {
             }
             Err(e) => self.show_menu(
                 &format!("{}: {e}", service.name()),
-                vec![(Opt::Close, "Back".into())],
+                vec![(Opt::Close, "Назад".into())],
                 0,
             ),
         }
@@ -908,15 +913,15 @@ impl App {
         let job = match action {
             Action::Request(key, None, _) if key.0 && d.seerr => {
                 d.seasons_for = Some(key);
-                d.note(&self.g, "Checking available seasons…");
+                d.note(&self.g, "Проверка доступных сезонов…");
                 Job::Seasons(key)
             }
             Action::Request(key, season, name) if d.seerr => {
                 self.show_menu(
-                    &format!("Request {}?", jellyfin::clip(&name, 38)),
+                    &format!("Запросить {}?", jellyfin::clip(&name, 38)),
                     vec![
-                        (Opt::Close, "Cancel".into()),
-                        (Opt::Discovery(Action::Send(key, season)), "Send request".into()),
+                        (Opt::Close, "Отмена".into()),
+                        (Opt::Discovery(Action::Send(key, season)), "Отправить запрос".into()),
                     ],
                     0,
                 );
@@ -930,7 +935,7 @@ impl App {
                 {
                     return;
                 }
-                d.note(&self.g, "Sending request…");
+                d.note(&self.g, "Отправка запроса…");
                 Job::Request(key, season)
             }
             Action::Seen(key, name) if d.watcharr => {
@@ -952,7 +957,7 @@ impl App {
                     .iter()
                     .find(|e| e.key == key && e.rating > 0.0)
                     .map_or(2, |w| 10 - (w.rating.round() as usize).clamp(1, 10));
-                self.show_menu(&format!("Rate {}", jellyfin::clip(&name, 42)), options, sel);
+                self.show_menu(&format!("Оценить {}", jellyfin::clip(&name, 42)), options, sel);
                 return;
             }
             Action::SaveRating(key, name, rating) if d.watcharr => {
@@ -1167,10 +1172,11 @@ fn tracking(watcharr: bool, history: &[Watched], key: Key, name: &str, options: 
     }
     let entry = history.iter().find(|w| w.key == key);
     if !entry.is_some_and(|w| w.seen) {
-        options.push((Action::Seen(key, name.into()), "Already seen".into()));
+        options.push((Action::Seen(key, name.into()), "Уже просмотрено".into()));
     }
-    let label = entry
-        .filter(|w| w.rating > 0.0)
-        .map_or_else(|| "Rate 1–10".into(), |w| format!("Change rating · {}/10", w.rating));
+    let label = entry.filter(|w| w.rating > 0.0).map_or_else(
+        || "Оценить 1–10".into(),
+        |w| format!("Изменить оценку · {}/10", w.rating),
+    );
     options.push((Action::Rate(key, name.into()), label));
 }

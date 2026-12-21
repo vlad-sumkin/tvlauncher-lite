@@ -3,32 +3,32 @@
 
 /// Name, 639-2/B (the canonical form here), 639-2/T, 639-1.
 pub const LANGS: &[(&str, &str, &str, &str)] = &[
-    ("English", "eng", "eng", "en"),
-    ("French", "fre", "fra", "fr"),
-    ("German", "ger", "deu", "de"),
-    ("Spanish", "spa", "spa", "es"),
-    ("Italian", "ita", "ita", "it"),
-    ("Portuguese", "por", "por", "pt"),
-    ("Dutch", "dut", "nld", "nl"),
-    ("Russian", "rus", "rus", "ru"),
-    ("Japanese", "jpn", "jpn", "ja"),
-    ("Korean", "kor", "kor", "ko"),
-    ("Chinese", "chi", "zho", "zh"),
-    ("Arabic", "ara", "ara", "ar"),
-    ("Hindi", "hin", "hin", "hi"),
-    ("Swedish", "swe", "swe", "sv"),
-    ("Danish", "dan", "dan", "da"),
-    ("Norwegian", "nor", "nob", "no"),
-    ("Finnish", "fin", "fin", "fi"),
-    ("Polish", "pol", "pol", "pl"),
-    ("Turkish", "tur", "tur", "tr"),
-    ("Czech", "cze", "ces", "cs"),
-    ("Hungarian", "hun", "hun", "hu"),
-    ("Greek", "gre", "ell", "el"),
-    ("Hebrew", "heb", "heb", "he"),
-    ("Thai", "tha", "tha", "th"),
-    ("Ukrainian", "ukr", "ukr", "uk"),
-    ("Romanian", "rum", "ron", "ro"),
+    ("Английский", "eng", "eng", "en"),
+    ("Французский", "fre", "fra", "fr"),
+    ("Немецкий", "ger", "deu", "de"),
+    ("Испанский", "spa", "spa", "es"),
+    ("Итальянский", "ita", "ita", "it"),
+    ("Португальский", "por", "por", "pt"),
+    ("Нидерландский", "dut", "nld", "nl"),
+    ("Русский", "rus", "rus", "ru"),
+    ("Японский", "jpn", "jpn", "ja"),
+    ("Корейский", "kor", "kor", "ko"),
+    ("Китайский", "chi", "zho", "zh"),
+    ("Арабский", "ara", "ara", "ar"),
+    ("Хинди", "hin", "hin", "hi"),
+    ("Шведский", "swe", "swe", "sv"),
+    ("Датский", "dan", "dan", "da"),
+    ("Норвежский", "nor", "nob", "no"),
+    ("Финский", "fin", "fin", "fi"),
+    ("Польский", "pol", "pol", "pl"),
+    ("Турецкий", "tur", "tur", "tr"),
+    ("Чешский", "cze", "ces", "cs"),
+    ("Венгерский", "hun", "hun", "hu"),
+    ("Греческий", "gre", "ell", "el"),
+    ("Иврит", "heb", "heb", "he"),
+    ("Тайский", "tha", "tha", "th"),
+    ("Украинский", "ukr", "ukr", "uk"),
+    ("Румынский", "rum", "ron", "ro"),
 ];
 
 /// The 639-2/B code of `code` when it is a known language, else the code in lower case. "" for none or "und".
@@ -66,7 +66,7 @@ mod tests {
         assert_eq!(canon("und"), "");
         assert_eq!(canon(""), "");
         assert_eq!(canon("tlh"), "tlh");
-        assert_eq!(name("deu"), "German");
+        assert_eq!(name("deu"), "Немецкий");
         assert_eq!(name("tlh"), "TLH");
         assert_eq!(name("und"), "");
     }

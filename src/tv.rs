@@ -107,10 +107,10 @@ impl Page {
             titles: HashMap::new(),
             hours: HashMap::new(),
             head: None,
-            no_guide: g.text(g.f_sub, "No programme information", 0),
+            no_guide: g.text(g.f_sub, "Нет информации о передаче", 0),
             empty: g.text(
                 g.f_menu,
-                "No channels yet. They appear here once the playlist has loaded.",
+                "Каналов пока нет. Они появятся после загрузки плейлиста.",
                 1100,
             ),
             hint: g.text(g.f_label, "OK  Watch the channel        Back  Close", 0),

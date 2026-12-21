@@ -20,6 +20,7 @@ const MAX_AGE: u64 = 5 * 60;
 /// The cache prefixes, which keep each source's lists and pictures apart.
 pub const JELLYFIN: &str = "lib";
 pub const PLEX: &str = "plib";
+pub const LAMPA: &str = "lmp";
 const POSTER_W: u32 = 300;
 const BACKDROP_W: u32 = 1280;
 
@@ -41,13 +42,14 @@ pub enum Source {
     None,
     Jellyfin(String),
     Plex { base: String, token: String },
+    Lampa,
 }
 
 impl Source {
     /// An episode's still, `w` wide.
     pub fn still(&self, id: &str, tag: &str, w: u32) -> Option<String> {
         match self {
-            Source::None => None,
+            Source::None | Source::Lampa => None,
             Source::Jellyfin(server) => Some(format!(
                 "{server}/Items/{id}/Images/Primary?maxWidth={w}&quality=80&tag={tag}"
             )),
@@ -62,7 +64,7 @@ impl Source {
     /// The title's logo, with its transparency: a PNG.
     pub fn logo(&self, id: &str, tag: &str) -> Option<String> {
         match self {
-            Source::None => None,
+            Source::None | Source::Lampa => None,
             Source::Jellyfin(server) => Some(format!(
                 "{server}/Items/{id}/Images/Logo?maxWidth=660&maxHeight=230&format=Png&tag={tag}"
             )),
@@ -88,6 +90,7 @@ impl Source {
     fn url(&self, id: &str, backdrop: bool, tag: &str) -> Option<String> {
         match self {
             Source::None => None,
+            Source::Lampa => Some(crate::lampa::img_url(tag, backdrop)),
             Source::Jellyfin(server) => {
                 let (kind, w) = if backdrop {
                     ("Backdrop/0", BACKDROP_W)
@@ -130,9 +133,46 @@ pub struct Title {
     backdrop: Option<String>,
     /// See [`tmdb_key`]: the poster and backdrop are kept under it, once for both servers.
     pub key: Option<String>,
+    /// Raw compact card JSON for Lampa library items (`Activity.push`).
+    pub lampa_card: Option<Value>,
 }
 
 impl Title {
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_lampa(
+        id: String,
+        name: String,
+        added: String,
+        meta: String,
+        overview: String,
+        progress: f32,
+        played: bool,
+        rating: f32,
+        genres: Vec<String>,
+        poster: Option<String>,
+        backdrop: Option<String>,
+        key: Option<String>,
+        lampa_card: Value,
+    ) -> Self {
+        let sort = name.to_lowercase();
+        Self {
+            id,
+            name,
+            sort,
+            added,
+            meta,
+            overview,
+            progress,
+            played,
+            rating,
+            genres,
+            poster,
+            backdrop,
+            key,
+            lampa_card: Some(lampa_card),
+        }
+    }
+
     pub fn from_watch(id: &str, item: &Item) -> Self {
         let sub = item.sub.as_deref().unwrap_or_default();
         let (meta, overview) = sub.split_once('\n').unwrap_or((sub, ""));
@@ -211,6 +251,7 @@ fn title(o: &Value) -> Option<Title> {
         poster: o["ImageTags"]["Primary"].as_str().map(String::from),
         backdrop: o["BackdropImageTags"][0].as_str().map(String::from),
         key: tmdb_key(o),
+        lampa_card: None,
     })
 }
 
@@ -218,8 +259,8 @@ fn title(o: &Value) -> Option<Title> {
 fn meta(years: String, minutes: i64, rating: Option<f64>, age: &str, genres: &[String]) -> String {
     let length = match minutes {
         0 => String::new(),
-        m if m >= 60 => format!("{} h {:02} min", m / 60, m % 60),
-        m => format!("{m} min"),
+        m if m >= 60 => format!("{} ч {:02} мин", m / 60, m % 60),
+        m => format!("{m} мин"),
     };
     let rating = rating.map(|r| format!("{r:.1}/10")).unwrap_or_default();
     [
@@ -272,6 +313,7 @@ pub(crate) fn plex_title(o: &Value) -> Option<Title> {
         poster: s("thumb"),
         backdrop: s("art"),
         key: tmdb_key(o),
+        lampa_card: None,
         id,
         name,
     })
@@ -304,6 +346,7 @@ pub fn cached_views(root: &str, pre: &str) -> Vec<View> {
                         base: base.into(),
                         token: token.into(),
                     },
+                    _ if pre == LAMPA => Source::Lampa,
                     _ => Source::None,
                 },
             })
@@ -337,6 +380,7 @@ pub fn cached_titles(root: &str, pre: &str, view: &str) -> Vec<Title> {
                 poster: s("poster"),
                 backdrop: s("backdrop"),
                 key: s("key"),
+                lampa_card: t.get("lampaCard").filter(|c| c.is_object()).cloned(),
             })
         })
         .collect()
@@ -376,7 +420,8 @@ pub(crate) fn save_titles(root: &str, pre: &str, view: &str, list: &[Title]) -> 
         .map(|t| {
             json!({ "id": t.id, "name": t.name, "sort": t.sort, "added": t.added, "meta": t.meta,
                 "overview": t.overview, "progress": t.progress, "played": t.played, "rating": t.rating,
-                "genres": t.genres, "poster": t.poster, "backdrop": t.backdrop, "key": t.key })
+                "genres": t.genres, "poster": t.poster, "backdrop": t.backdrop, "key": t.key,
+                "lampaCard": t.lampa_card })
         })
         .collect();
     crate::data::write_private(&cache(root, pre, view), Value::from(v).to_string().as_bytes())
@@ -601,12 +646,15 @@ fn lines(titles: &[Title], by_name: bool) -> Vec<Line> {
         let going: Vec<usize> = newest.iter().copied().filter(|i| titles[*i].progress > 0.0).collect();
         let unseen: Vec<usize> = all.iter().copied().filter(|i| !titles[*i].played).collect();
         let mut rows = vec![(
-            "Continue watching".to_string(),
+            "Продолжить просмотр".to_string(),
             going.into_iter().take(ROW_MAX).collect(),
         )];
-        rows.push(("Recently added".into(), newest.iter().copied().take(ROW_MAX).collect()));
+        rows.push((
+            "Недавно добавленные".into(),
+            newest.iter().copied().take(ROW_MAX).collect(),
+        ));
         if unseen.len() < titles.len() {
-            rows.push(("Unwatched".into(), pick(unseen, &|t| t.rating)));
+            rows.push(("Непросмотренные".into(), pick(unseen, &|t| t.rating)));
         }
         let mut count: HashMap<&str, usize> = HashMap::new();
         for g in titles.iter().flat_map(|t| &t.genres) {
@@ -634,7 +682,11 @@ fn lines(titles: &[Title], by_name: bool) -> Vec<Line> {
     } else {
         grid = newest;
     }
-    let head = if by_name { "All, A to Z" } else { "All, newest first" };
+    let head = if by_name {
+        "Все, по алфавиту"
+    } else {
+        "Все, сначала новые"
+    };
     for (n, c) in grid.chunks(COLS).enumerate() {
         out.push(Line::new((n == 0).then(|| head.to_string()), c.to_vec(), true));
     }
@@ -680,11 +732,7 @@ impl Page {
             cards: HashMap::new(),
             hero: None,
             hero_a: 0.0,
-            empty: g.text(
-                g.f_menu,
-                "Nothing here yet. The library appears once the server has answered.",
-                1100,
-            ),
+            empty: g.text(g.f_menu, "Пока пусто. Библиотека появится после ответа сервера.", 1100),
         }
     }
 

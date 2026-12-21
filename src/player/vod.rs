@@ -141,7 +141,7 @@ fn hls_run(url: &str, skip_s: f64) -> Run {
                     audio: a,
                     dv: None,
                 }),
-                Msg::Streams(None, _) => out.push(Feed::End("The server sent no H.264 or H.265 picture.".into())),
+                Msg::Streams(None, _) => out.push(Feed::End("Сервер не прислал видео H.264 или H.265.".into())),
                 Msg::Au(a) => out.push(Feed::Au(a)),
                 Msg::End(e) => out.push(Feed::End(e)),
             };
@@ -258,12 +258,12 @@ impl Player {
             }
             if t.elapsed() > Duration::from_secs(45) {
                 return Err((
-                    "The server took too long to send the file",
+                    "Сервер слишком долго отвечает",
                     "the server did not answer in time".into(),
                 ));
             }
             let loading = Some(Loading {
-                stage: "Opening the file",
+                stage: "Открытие файла",
                 full: true,
             });
             vframe(
@@ -280,9 +280,9 @@ impl Player {
         };
         d.info.plan(it.default_audio).map_err(|e| {
             let reason = if d.info.video.as_ref().is_none_or(|v| v.refused.is_some()) {
-                "No compatible video track"
+                "Нет совместимой видеодорожки"
             } else {
-                "No compatible audio track"
+                "Нет совместимой аудиодорожки"
             };
             (reason, e)
         })?;
@@ -524,7 +524,7 @@ impl Player {
                     audio,
                     dv,
                 }) => break (v, audio, dv),
-                Some(Feed::End(e)) if direct => return Vod::Server(start, "The file could not be read", e),
+                Some(Feed::End(e)) if direct => return Vod::Server(start, "Не удалось прочитать файл", e),
                 Some(Feed::End(e)) => return self.vod_fail(g, osd, &e, start),
                 _ => {}
             }
@@ -532,17 +532,17 @@ impl Player {
                 return if direct {
                     Vod::Server(
                         start,
-                        "The file gave no picture",
+                        "В файле нет видеопотока",
                         "the file gave no picture in a minute".into(),
                     )
                 } else {
-                    self.vod_fail(g, osd, "The server did not start the video within a minute.", start)
+                    self.vod_fail(g, osd, "Сервер не запустил видео за минуту.", start)
                 };
             }
             let stage = if direct {
-                "Reading the file"
+                "Чтение файла"
             } else {
-                "The server is preparing the video"
+                "Сервер готовит видео"
             };
             let loading = Some(Loading { stage, full: fresh });
             vframe(
@@ -589,7 +589,7 @@ impl Player {
                 };
             }
             let loading = Some(Loading {
-                stage: "Starting the TV's player",
+                stage: "Запуск плеера ТВ",
                 full: fresh,
             });
             vframe(
@@ -637,11 +637,11 @@ impl Player {
         let mut taps = SeekTaps::default();
         let mut info_at = Instant::now();
         let page_name = if it.clip {
-            "Back to title"
+            "К странице"
         } else if it.series.is_some() {
-            "Go to series"
+            "К сериалу"
         } else {
-            "Go to the film's page"
+            "К странице фильма"
         };
         // The language the subtitle panel lists first: the one asked for in Settings, else the audio's.
         let lead = {
@@ -832,7 +832,7 @@ impl Player {
                                 second_shown.reset();
                                 loading_second = sel.filter(|s| s.server).map(|s| fetch(s, true));
                                 if loading_second.is_some() {
-                                    osd.note(g, "Loading second subtitles...");
+                                    osd.note(g, "Загрузка вторых субтитров...");
                                 } else {
                                     save_subs(choice.sub, sel);
                                     if sel.is_some() {
@@ -860,7 +860,7 @@ impl Player {
                                 save_subs(choice.sub, choice.second.filter(|_| loading_second.is_none()));
                             }
                             Some(Pick::Sub(Some(sel))) if sel.server => {
-                                osd.note(g, "Loading subtitles...");
+                                osd.note(g, "Загрузка субтитров...");
                                 loading = Some(fetch(sel, true));
                             }
                             Some(Pick::Sub(Some(sel))) => {
@@ -898,7 +898,7 @@ impl Player {
                                 } else {
                                     Vod::Server(
                                         pos,
-                                        "The selected audio track is not supported",
+                                        "Выбранная аудиодорожка не поддерживается",
                                         "the TV cannot decode that audio track".into(),
                                     )
                                 };
@@ -1055,7 +1055,7 @@ impl Player {
                         ass_layer.clear();
                         osd.say(g, None);
                     }
-                    Ok(_) => osd.note(g, "These subtitles are empty"),
+                    Ok(_) => osd.note(g, "Эти субтитры пустые"),
                     Err(e) => osd.note(g, &format!("Subtitles: {e}")),
                 }
             }
@@ -1078,7 +1078,7 @@ impl Player {
                     result => {
                         choice.second = None;
                         let why = result.err().unwrap_or_else(|| "the track is empty".into());
-                        osd.note(g, &format!("Second subtitles: {why}"));
+                        osd.note(g, &format!("Вторые субтитры: {why}"));
                     }
                 }
             }
@@ -1123,7 +1123,7 @@ impl Player {
                         }
                         Some(Feed::End(e)) if direct && !started => {
                             smp.retire();
-                            return Vod::Server(pos, "The file could not be read", e);
+                            return Vod::Server(pos, "Не удалось прочитать файл", e);
                         }
                         Some(Feed::End(e)) => {
                             smp.retire();
@@ -1179,7 +1179,7 @@ impl Player {
                         log(&format!("film: buffer refilled at {} s", pos / TICKS));
                     } else if since.elapsed() >= Duration::from_secs(40) {
                         smp.retire();
-                        return self.vod_fail(g, osd, "The stream stopped delivering enough data.", pos);
+                        return self.vod_fail(g, osd, "Поток перестал передавать данные.", pos);
                     }
                 } else if started && source_starved(last, playhead, audio.is_some(), !eof && pending.is_none()) {
                     clock.hold();
@@ -1243,7 +1243,7 @@ impl Player {
                 look: choice.look,
                 loading: (!paused && !clock.running()).then_some(Loading {
                     stage: if buffering.is_some_and(|since| since.elapsed() >= Duration::from_secs(3)) {
-                        "Stream is arriving too slowly"
+                        "Медленная загрузка потока"
                     } else {
                         "Buffering"
                     },
@@ -1263,9 +1263,9 @@ impl Player {
             if !started && t.elapsed() > Duration::from_secs(40) {
                 smp.retire();
                 return if direct {
-                    Vod::Server(pos, "The file gave no picture", "the file gave no pictures".into())
+                    Vod::Server(pos, "В файле нет видеопотока", "нет видео".into())
                 } else {
-                    self.vod_fail(g, osd, "The server sent no pictures.", start)
+                    self.vod_fail(g, osd, "Сервер не прислал изображение.", start)
                 };
             }
         };
@@ -1476,7 +1476,7 @@ fn info_lines(
     let sub = choice
         .sub
         .and_then(|s| tracks.subtitle(s))
-        .map_or("Off".to_string(), SubRow::describe);
+        .map_or("Выкл.".to_string(), SubRow::describe);
     let timing = match choice.delay_ms {
         0 => String::new(),
         d => format!("   ·   {:+.1} s", d as f64 / 1000.0),
@@ -1496,7 +1496,7 @@ fn info_lines(
         ),
         ("Sound".into(), audio_name),
         ("Sent".into(), route.into()),
-        ("Subtitles".into(), format!("{sub}{timing}")),
+        ("Субтитры".into(), format!("{sub}{timing}")),
         ("Buffered".into(), format!("{:.1} s ahead", ahead_s.max(0.0))),
     ]);
     lines

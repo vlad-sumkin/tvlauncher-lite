@@ -333,10 +333,10 @@ impl Gfx {
     }
 }
 
-/// "S1 · E4" from an episode's sub line ("S1 · E4 — Name").
+/// "S1 · E4" / "С1 · Э4" from an episode's sub line ("S1 · E4 — Name").
 fn episode_tag(sub: &str) -> Option<&str> {
     let tag = sub.lines().next()?.split_once(" — ")?.0;
-    (tag.starts_with('S') && tag.contains(" · E")).then_some(tag)
+    ((tag.starts_with('S') && tag.contains(" · E")) || (tag.starts_with('С') && tag.contains(" · Э"))).then_some(tag)
 }
 
 /// A white texture whose alpha is `f(x, y, w, h)`.
@@ -524,6 +524,7 @@ mod tests {
     #[test]
     fn episode_tag_only_for_episodes() {
         assert_eq!(episode_tag("S1 · E4 — The Long Night\nA story — told"), Some("S1 · E4"));
+        assert_eq!(episode_tag("С2 · Э5 — Новая серия\nОписание"), Some("С2 · Э5"));
         assert_eq!(episode_tag("2023\nTwo strangers"), None);
         assert_eq!(episode_tag("Some channel — live\n1M views"), None);
     }

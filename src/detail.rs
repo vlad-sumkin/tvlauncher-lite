@@ -1727,7 +1727,7 @@ impl Page {
             Got::Failed(e) => {
                 log(&format!("detail: {e}"));
                 if self.info.is_none() {
-                    self.note = g.text(g.f_sub, &format!("The server did not answer ({e})."), 1100);
+                    self.note = g.text(g.f_sub, &format!("Сервер не ответил ({e})."), 1100);
                 }
             }
             Got::Loaded(info, seasons, next) => {
@@ -1875,7 +1875,7 @@ impl Page {
             if resume > 0 {
                 b.push(Btn {
                     icon: Icon::Restart,
-                    label: g.text(g.f_menu, "From the start", 0),
+                    label: g.text(g.f_menu, "С начала", 0),
                     caption: None,
                     act: Act::Play(self.backend.spec(&target, true)),
                 });
@@ -1887,9 +1887,9 @@ impl Page {
             caption: g.text(
                 g.f_label,
                 if played {
-                    "Watched · mark as unwatched"
+                    "Просмотрено · снять отметку"
                 } else {
-                    "Mark as watched"
+                    "Отметить просмотренным"
                 },
                 0,
             ),
@@ -1899,7 +1899,7 @@ impl Page {
             if self.discover {
                 b.push(Btn {
                     icon: Icon::Search,
-                    label: g.text(g.f_menu, "More like this", 0),
+                    label: g.text(g.f_menu, "Похожее", 0),
                     caption: None,
                     act: Act::Discover,
                 });
@@ -1907,7 +1907,7 @@ impl Page {
             if self.track {
                 b.push(Btn {
                     icon: Icon::Check,
-                    label: g.text(g.f_menu, "Watch history", 0),
+                    label: g.text(g.f_menu, "История просмотров", 0),
                     caption: None,
                     act: Act::Track,
                 });
@@ -1925,16 +1925,16 @@ impl Page {
             if clips.trailer {
                 button(
                     Clip::Trailer,
-                    &season.map_or_else(|| "Trailer".into(), |n| format!("S{n} trailer")),
+                    &season.map_or_else(|| "Трейлер".into(), |n| format!("Трейлер С{n}")),
                 );
             }
             if let Some(previous) = season.filter(|n| *n > 1).map(|n| n - 1).filter(|_| clips.recap) {
-                button(Clip::Recap(previous), &format!("Recap of Season {previous}"));
+                button(Clip::Recap(previous), &format!("Пересказ сезона {previous}"));
             } else if self.recap_search_query().is_some() {
                 b.push(Btn {
                     icon: Icon::Search,
-                    label: g.text(g.f_menu, "Find recap on YouTube", 0),
-                    caption: g.text(g.f_label, "Opens the YouTube app", 0),
+                    label: g.text(g.f_menu, "Найти пересказ на YouTube", 0),
+                    caption: g.text(g.f_label, "Откроет приложение YouTube", 0),
                     act: Act::FindRecap,
                 });
             }
@@ -2002,7 +2002,7 @@ impl Page {
             .take(3)
             .map(|p| p.name.as_str())
             .collect();
-        for (label, names) in [("Directed by", i.directors.join(", ")), ("Starring", actors.join(", "))] {
+        for (label, names) in [("Режиссёр", i.directors.join(", ")), ("В ролях", actors.join(", "))] {
             if !names.is_empty() {
                 let label = g.text(g.f_small, label, 0);
                 let width = W - 2.0 * MARGIN - OVERVIEW_W as f32 - 32.0 - texw(&label) - 12.0;
@@ -2013,8 +2013,8 @@ impl Page {
         x.seasons = self.seasons.iter().map(|s| g.text(g.f_label, &s.name, 0)).collect();
         x.heads = [
             "Cast & Crew",
-            "Related",
-            "About",
+            "Похожее",
+            "О фильме",
             "Information",
             "Languages",
             "Accessibility",
@@ -2050,7 +2050,14 @@ impl Page {
         let mut info_rows = vec![];
         for (l, v) in [
             ("Released", &i.date),
-            (if i.series { "Seasons" } else { "Run Time" }, &i.length),
+            (
+                if i.series {
+                    "Сезоны"
+                } else {
+                    "Длительность"
+                },
+                &i.length,
+            ),
             ("Rated", &i.age),
             ("Studio", &i.studio),
         ] {
@@ -2067,10 +2074,10 @@ impl Page {
             if s.audio.len() > 4 {
                 a.push(format!("and {} more", s.audio.len() - 4));
             }
-            lang_rows.push(row("Audio", &a.join("\n")));
+            lang_rows.push(row("Аудио", &a.join("\n")));
         }
         if !s.subs.is_empty() {
-            lang_rows.push(row("Subtitles", &clip(&s.subs.join(", "), 110)));
+            lang_rows.push(row("Субтитры", &clip(&s.subs.join(", "), 110)));
         }
         let access_rows = if s.access.is_empty() {
             vec![(None, g.text(g.f_label, "—", 0))]
@@ -2079,9 +2086,9 @@ impl Page {
                 .iter()
                 .map(|a| {
                     let what = match *a {
-                        "SDH" => "Subtitles for the deaf and hard of hearing",
-                        "CC" => "Closed captions",
-                        _ => "Audio description",
+                        "SDH" => "Субтитры для слабослышащих (SDH)",
+                        "CC" => "Скрытые субтитры (CC)",
+                        _ => "Аудиодескрипция",
                     };
                     (g.text(g.f_label, a, 0), g.text(g.f_small, what, 440))
                 })
@@ -2195,12 +2202,12 @@ impl Page {
         Some((
             format!("S{} E{}   {}", e.season, e.no, e.name),
             vec![
-                ("From the start".into(), Act::Play(self.backend.spec(&e.id, true))),
+                ("С начала".into(), Act::Play(self.backend.spec(&e.id, true))),
                 (
                     if e.played {
-                        "Mark as unwatched"
+                        "Отметить непросмотренным"
                     } else {
-                        "Mark as watched"
+                        "Отметить просмотренным"
                     }
                     .into(),
                     Act::Mark(e.id.clone(), !e.played),

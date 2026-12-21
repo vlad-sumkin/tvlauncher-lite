@@ -44,7 +44,7 @@ jobs:
           cargo fmt --check
           cargo clippy --release --all-targets -- -D warnings
           cargo test --release
-          shellcheck -S warning -e SC2034,SC2048,SC3013 -s sh takeover.sh boot.sh debloat.sh install.sh hbr/hbr.sh
+          shellcheck -S warning -e SC2034,SC2048,SC3013 -s sh takeover.sh boot.sh debloat.sh install.sh hbr/hbr.sh ipk/sync-to-system.sh
           sh tools/debloat-test.sh
           sh tools/early-test.sh
 
@@ -108,12 +108,20 @@ jobs:
           # the precompiled std would emit an ARMv6 barrier that is SIGILL on the TV
           n=$(~/webos-ndk/arm-webos-linux-gnueabi_sdk-buildroot/bin/arm-webos-linux-gnueabi-objdump -d target/arm-unknown-linux-gnueabi/release/tvlauncher | grep -c p15 || true)
           [ "$n" = 0 ] || { echo "::error::the binary contains $n CP15 instructions"; exit 1; }
+          if [ -n "$TAG" ]; then
+            ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+            bash scripts/build-ipk.sh "$ver" "$GITHUB_REPOSITORY" "$TAG"
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
           name: tvlauncher-webos-arm
           path: |
             dist/*.tar.gz*
+            dist/*.ipk
+            dist/*.manifest.json
+            dist/repo.json
+            dist/largeIcon.png
             dist/ffmpeg-*.tar.xz
             dist/libass-sources.tar.xz
 
@@ -122,10 +130,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          pre=--prerelease
-          case "$TAG" in v[1-9]*) [ "${TAG#*-}" = "$TAG" ] && pre="" ;; esac
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" dist/*.tar.gz dist/*.tar.gz.sha256 dist/ffmpeg-*.tar.xz dist/libass-sources.tar.xz --clobber
+            gh release upload "$TAG" dist/*.tar.gz dist/*.tar.gz.sha256 dist/*.ipk dist/*.manifest.json dist/repo.json dist/largeIcon.png dist/ffmpeg-*.tar.xz dist/libass-sources.tar.xz --clobber
           else
-            gh release create "$TAG" dist/*.tar.gz dist/*.tar.gz.sha256 dist/ffmpeg-*.tar.xz dist/libass-sources.tar.xz $pre --generate-notes --title "$TAG"
+            gh release create "$TAG" dist/*.tar.gz dist/*.tar.gz.sha256 dist/*.ipk dist/*.manifest.json dist/repo.json dist/largeIcon.png dist/ffmpeg-*.tar.xz dist/libass-sources.tar.xz --generate-notes --title "$TAG"
           fi
+
+      - name: Publish Homebrew feed
+        if: env.TAG != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: bash scripts/publish-feed.sh "$TAG" dist/repo.json

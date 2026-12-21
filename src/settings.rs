@@ -20,8 +20,11 @@ pub enum Act {
     Jellyfin,
     JfApp,
     Youtube,
+    YtApp,
     Plex,
     PlexApp,
+    Lampa,
+    LampaApp,
     Discovery(crate::discovery::Service),
     /// Whether Jellyfin titles play in the launcher's own player.
     JfPlayer,
@@ -188,7 +191,7 @@ impl Page {
             avatar,
             help: g.text(
                 g.f_label,
-                "Up / Down to browse   •   OK to select   •   Left to change section   •   Back to return",
+                "Вверх / Вниз — выбор   •   OK — открыть   •   Влево — разделы   •   Назад — выход",
                 0,
             ),
             cats,

@@ -3,7 +3,7 @@
 use crate::gfx::*;
 use crate::jellyfin::{self, Config, Qc};
 use crate::sdl::*;
-use crate::{plex, youtube};
+use crate::{lampa, plex, youtube};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
@@ -85,6 +85,8 @@ pub enum Signed {
     Youtube,
     /// The token is saved in `plex.json`.
     Plex,
+    /// The CUB token is saved in `lampa.json`.
+    Lampa,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -92,6 +94,7 @@ enum Provider {
     Jellyfin,
     Youtube,
     Plex,
+    Lampa,
 }
 
 #[derive(PartialEq)]
@@ -148,14 +151,25 @@ impl Login {
             text: server.clone().unwrap_or_default(),
             sel: (0, 0),
             server: None,
-            title: g.text(g.f_label, "Sign in to Jellyfin", 0),
+            title: g.text(g.f_label, "Вход в Jellyfin", 0),
             body: None,
             code: None,
             foot: None,
             field: None,
             keys: KEYS
                 .iter()
-                .map(|r| r.iter().map(|(k, _)| g.text(g.f_menu, k, 0)).collect())
+                .map(|r| {
+                    r.iter()
+                        .map(|(k, _)| {
+                            let label = match *k {
+                                "Delete" => "Стереть",
+                                "Connect" => "Войти",
+                                other => other,
+                            };
+                            g.text(g.f_menu, label, 0)
+                        })
+                        .collect()
+                })
                 .collect(),
         }
     }
@@ -163,7 +177,7 @@ impl Login {
     pub fn youtube(g: &Gfx, root: &str, wake: u32) -> Login {
         let mut l = Login::blank(g, root, wake, None);
         l.provider = Provider::Youtube;
-        l.title = g.text(g.f_label, "Sign in to YouTube", 0);
+        l.title = g.text(g.f_label, "Вход в YouTube", 0);
         l.start(g, None, false);
         l
     }
@@ -171,7 +185,15 @@ impl Login {
     pub fn plex(g: &Gfx, root: &str, wake: u32) -> Login {
         let mut l = Login::blank(g, root, wake, None);
         l.provider = Provider::Plex;
-        l.title = g.text(g.f_label, "Sign in to Plex", 0);
+        l.title = g.text(g.f_label, "Вход в Plex", 0);
+        l.start(g, None, false);
+        l
+    }
+
+    pub fn lampa(g: &Gfx, root: &str, wake: u32) -> Login {
+        let mut l = Login::blank(g, root, wake, None);
+        l.provider = Provider::Lampa;
+        l.title = g.text(g.f_label, "Вход в Lampa (CUB)", 0);
         l.start(g, None, false);
         l
     }
@@ -183,12 +205,17 @@ impl Login {
             Provider::Youtube => {
                 self.rx = youtube::device_flow(self.root.clone(), self.wake, self.cancel.clone());
                 self.step = Step::Searching;
-                return self.say(g, "Asking YouTube for a code...", None, None);
+                return self.say(g, "Запрос кода у YouTube...", None, None);
             }
             Provider::Plex => {
                 self.rx = plex::pin_flow(self.root.clone(), self.wake, self.cancel.clone());
                 self.step = Step::Searching;
-                return self.say(g, "Asking Plex for a code...", None, None);
+                return self.say(g, "Запрос кода у Plex...", None, None);
+            }
+            Provider::Lampa => {
+                self.rx = lampa::device_login(self.root.clone(), self.wake, self.cancel.clone());
+                self.step = Step::Searching;
+                return self.say(g, "Запрос кода у CUB (Lampa)...", None, None);
             }
             Provider::Jellyfin => {}
         }
@@ -201,7 +228,7 @@ impl Login {
         );
         self.server = server;
         self.step = Step::Searching;
-        self.say(g, "Looking for your Jellyfin server...", None, None);
+        self.say(g, "Поиск сервера Jellyfin...", None, None);
     }
 
     fn say(&mut self, g: &Gfx, body: &str, code: Option<&str>, foot: Option<&str>) {
@@ -221,30 +248,31 @@ impl Login {
             match q {
                 Qc::Code { code, server } if self.provider != Provider::Jellyfin => {
                     self.step = Step::Code;
-                    let body = format!("On your phone or computer, go to {server} and enter this code:");
-                    self.say(g, &body, Some(&code), Some("Waiting for you to enter it"));
+                    let body = format!("На телефоне или компьютере откройте {server} и введите код:");
+                    self.say(g, &body, Some(&code), Some("Ожидание подтверждения входа"));
                 }
                 Qc::Code { code, server } => {
                     self.step = Step::Code;
                     let spaced = format!("{} {}", &code[..code.len() / 2], &code[code.len() / 2..]);
                     self.say(
                         g,
-                        "On your phone or computer, open Jellyfin, go to Settings, then Quick Connect, and enter this code:",
+                        "Откройте Jellyfin на телефоне или компьютере (Настройки → Быстрый вход) и введите код:",
                         Some(&spaced),
-                        Some(&format!("{server}  -  waiting for you to enter it")),
+                        Some(&format!("{server}  •  ожидание подтверждения")),
                     );
                 }
                 Qc::NeedAddress(why) => {
                     self.step = Step::Address;
-                    self.say(g, &format!("{why} Type the server's address:"), None, None);
+                    self.say(g, &format!("{why} Введите адрес сервера:"), None, None);
                     self.field(g);
                 }
                 Qc::Failed(e) => {
                     self.step = Step::Failed;
-                    self.say(g, &e, None, Some("OK to try again   Back to close"));
+                    self.say(g, &e, None, Some("OK — повторить   Назад — закрыть"));
                 }
                 Qc::Done(cfg) => return Some(Signed::Jellyfin(*cfg)),
                 Qc::Linked if self.provider == Provider::Plex => return Some(Signed::Plex),
+                Qc::Linked if self.provider == Provider::Lampa => return Some(Signed::Lampa),
                 Qc::Linked => return Some(Signed::Youtube),
             }
         }
@@ -253,7 +281,7 @@ impl Login {
 
     fn field(&mut self, g: &Gfx) {
         self.field = if self.text.is_empty() {
-            g.text(g.f_menu, "jellyfin.example.com or 192.168.1.10", 0)
+            g.text(g.f_menu, "jellyfin.example.com или IP:8096", 0)
         } else {
             g.text(g.f_menu, &format!("{}_", self.text), 0)
         };

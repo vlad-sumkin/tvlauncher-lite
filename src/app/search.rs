@@ -28,7 +28,7 @@ struct Hit {
     tab: String,
     id: String,
     name: String,
-    plex: bool,
+    kind: LibKind,
     poster: Option<(Option<String>, String)>,
 }
 
@@ -93,7 +93,7 @@ impl Search {
                     .iter()
                     .skip(self.first)
                     .take(VISIBLE)
-                    .filter(|h| h.plex == lib.plex)
+                    .filter(|h| h.kind == lib.kind)
                     .filter_map(|h| {
                         let (url, path) = h.poster.as_ref()?;
                         Some((url.clone()?, path.clone()))
@@ -190,7 +190,7 @@ impl App {
         self.search = Some(Search {
             from_tab: self.tab.clone(),
             keyboard: Prompt::search(&self.g),
-            query_heading: self.g.text(self.g.f_title, "Search films and shows", 0),
+            query_heading: self.g.text(self.g.f_title, "Поиск фильмов и сериалов", 0),
             heading: None,
             query: String::new(),
             dirty: true,
@@ -217,9 +217,9 @@ impl App {
         let changed = query != s.query;
         if changed {
             let title = if query.is_empty() {
-                "Search films and shows".into()
+                "Поиск фильмов и сериалов".into()
             } else {
-                format!("Results for “{}”", jellyfin::clip(query, 32))
+                format!("Результаты для «{}»", jellyfin::clip(query, 32))
             };
             s.query_heading = self.g.text(self.g.f_title, &title, 0);
             s.query = query.to_string();
@@ -229,15 +229,15 @@ impl App {
         let titles = tabs.iter().flat_map(|(tab, _)| {
             self.libs
                 .iter()
-                .filter_map(move |lib| Some((lib.plex, lib.pages.get(tab)?)))
-                .flat_map(move |(plex, page)| {
+                .filter_map(move |lib| Some((lib.kind, lib.pages.get(tab)?)))
+                .flat_map(move |(kind, page)| {
                     page.titles().iter().map(move |t| {
                         (
                             tab.as_str(),
                             t.id.as_str(),
                             t.name.as_str(),
                             t.key.as_deref(),
-                            (tab, plex, page, t),
+                            (tab, kind, page, t),
                         )
                     })
                 })
@@ -248,11 +248,11 @@ impl App {
         s.hits = hits
             .into_iter()
             .take(64)
-            .map(|(tab, plex, page, title)| Hit {
+            .map(|(tab, kind, page, title)| Hit {
                 tab: tab.clone(),
                 id: title.id.clone(),
                 name: title.name.clone(),
-                plex,
+                kind,
                 poster: page.poster(title),
             })
             .collect();
@@ -271,16 +271,17 @@ impl App {
                 tabs.iter()
                     .any(|(k, _)| lib.pages.get(k).is_some_and(|p| !p.titles().is_empty()))
             }) {
-                "Type a title to see results".into()
+                "Введите название для поиска".into()
             } else {
-                "No saved library titles yet".into()
+                "Библиотека пока пуста".into()
             }
         } else {
             match count {
-                0 => "No matching titles".into(),
-                1 => "1 result".into(),
-                2..=64 => format!("{count} results"),
-                _ => format!("64 of {count} results · Refine your search"),
+                0 => "Ничего не найдено".into(),
+                1 => "1 результат".into(),
+                2..=4 => format!("{count} результата"),
+                5..=64 => format!("{count} результатов"),
+                _ => format!("64 из {count} · Уточните запрос"),
             }
         };
         s.heading = self.g.text(self.g.f_row, &label, 0);
@@ -309,7 +310,7 @@ impl App {
                     && self
                         .libs
                         .iter_mut()
-                        .filter(|l| l.plex == hit.plex)
+                        .filter(|l| l.kind == hit.kind)
                         .find_map(|l| l.pages.get_mut(&tab))
                         .is_some_and(|p| p.focus_id(&hit.id));
                 if found {

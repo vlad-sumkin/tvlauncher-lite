@@ -66,23 +66,100 @@ const KEYS: [&[(&str, u32)]; 6] = [
         ("#", 1),
         ("!", 1),
     ],
-    &[("Shift", 2), ("Space", 2), ("http://", 2), ("Delete", 2), ("Done", 2)],
+    &[
+        ("Shift", 2),
+        ("Space", 2),
+        ("RU", 1),
+        ("http://", 1),
+        ("Delete", 2),
+        ("Done", 2),
+    ],
 ];
-const SEARCH_KEYS: [&[(&str, u32)]; 5] = [
+const KEYS_RU: [&[(&str, u32)]; 6] = [
+    KEYS[0],
+    &[
+        ("й", 1),
+        ("ц", 1),
+        ("у", 1),
+        ("к", 1),
+        ("е", 1),
+        ("н", 1),
+        ("г", 1),
+        ("ш", 1),
+        ("щ", 1),
+        ("з", 1),
+    ],
+    &[
+        ("ф", 1),
+        ("ы", 1),
+        ("в", 1),
+        ("а", 1),
+        ("п", 1),
+        ("р", 1),
+        ("о", 1),
+        ("л", 1),
+        ("д", 1),
+        ("ж", 1),
+    ],
+    &[
+        ("я", 1),
+        ("ч", 1),
+        ("с", 1),
+        ("м", 1),
+        ("и", 1),
+        ("т", 1),
+        ("ь", 1),
+        ("б", 1),
+        ("ю", 1),
+        ("э", 1),
+    ],
+    &[
+        ("х", 1),
+        ("ъ", 1),
+        ("ё", 1),
+        (".", 1),
+        (",", 1),
+        ("-", 1),
+        ("_", 1),
+        ("@", 1),
+        ("!", 1),
+        ("?", 1),
+    ],
+    &[("Shift", 2), ("Space", 2), ("EN", 2), ("Delete", 2), ("Done", 2)],
+];
+const SEARCH_KEYS: [&[(&str, u32)]; 6] = [
     KEYS[0],
     KEYS[1],
     KEYS[2],
+    KEYS[3],
     &[
-        ("z", 1),
-        ("x", 1),
-        ("c", 1),
-        ("v", 1),
-        ("b", 1),
-        ("n", 1),
-        ("m", 1),
-        ("æ", 1),
-        ("ø", 1),
-        ("å", 1),
+        ("_", 1),
+        ("'", 1),
+        ("-", 1),
+        (".", 1),
+        (",", 1),
+        (":", 1),
+        ("!", 1),
+        ("?", 1),
+        ("RU", 2),
+    ],
+    &[("Space", 4), ("Delete", 3), ("Results", 3)],
+];
+const SEARCH_KEYS_RU: [&[(&str, u32)]; 6] = [
+    KEYS[0],
+    KEYS_RU[1],
+    KEYS_RU[2],
+    KEYS_RU[3],
+    &[
+        ("х", 1),
+        ("ъ", 1),
+        ("ё", 1),
+        ("-", 1),
+        (".", 1),
+        (",", 1),
+        ("!", 1),
+        ("?", 1),
+        ("EN", 2),
     ],
     &[("Space", 4), ("Delete", 3), ("Results", 3)],
 ];
@@ -127,6 +204,7 @@ pub struct Prompt {
     /// Shown as stars.
     secret: bool,
     search: bool,
+    russian: bool,
     pin: Option<(usize, usize)>,
     shift: bool,
     sel: (usize, usize),
@@ -174,6 +252,7 @@ impl Prompt {
             text: text.to_string(),
             secret,
             search: matches!(layout, Layout::Search),
+            russian: matches!(layout, Layout::Search),
             pin: keypad,
             shift: false,
             sel: (usize::from(!pin), 0),
@@ -189,17 +268,28 @@ impl Prompt {
         if self.pin.is_some() {
             &PIN_KEYS
         } else if self.search {
-            &SEARCH_KEYS
+            if self.russian {
+                &SEARCH_KEYS_RU
+            } else {
+                &SEARCH_KEYS
+            }
+        } else if self.russian {
+            &KEYS_RU
         } else {
             &KEYS
         }
     }
 
     fn label(&self, k: &str) -> String {
-        if self.shift && k.len() == 1 {
-            k.to_uppercase()
-        } else {
-            k.to_string()
+        match k {
+            "Shift" => "⇧".into(),
+            "Space" => "Пробел".into(),
+            "Delete" => "Стереть".into(),
+            "Done" => "Готово".into(),
+            "Results" => "Найти".into(),
+            "http://" => "http".into(),
+            _ if self.shift && k.chars().count() == 1 => k.to_uppercase(),
+            _ => k.to_string(),
         }
     }
 
@@ -210,8 +300,12 @@ impl Prompt {
             .map(|r| {
                 r.iter()
                     .map(|(k, _)| {
-                        let font = if self.pin.is_none() || k.len() == 1 {
-                            g.f_menu
+                        let font = if self.pin.is_none() || k.chars().count() == 1 {
+                            if k.chars().count() > 5 {
+                                g.f_label
+                            } else {
+                                g.f_menu
+                            }
                         } else {
                             g.f_label
                         };
@@ -256,6 +350,12 @@ impl Prompt {
             "Done" | "Results" => return Typed::Done(self.text.trim().to_string()),
             "Delete" => drop(self.text.pop()),
             "Space" => self.text.push(' '),
+            "RU" | "EN" => {
+                self.russian = key == "RU";
+                self.relabel(g);
+                return Typed::Stay;
+            }
+            "http://" => self.text.push_str("http://"),
             "Shift" => {
                 self.shift = !self.shift;
                 self.relabel(g);
@@ -266,7 +366,7 @@ impl Prompt {
                 self.text.push_str(&k);
             }
         }
-        if self.text.len() > 400 {
+        if self.text.chars().count() > 400 {
             self.text.pop();
         }
         self.typed(g)
@@ -289,7 +389,7 @@ impl Prompt {
             .and_then(char::from_u32)
             .filter(|c| (' '..='~').contains(c) || (self.search && c.is_alphanumeric()));
         if let Some(c) = typed {
-            if self.text.len() < 400 && (self.pin.is_none() || c.is_ascii_digit()) {
+            if self.text.chars().count() < 400 && (self.pin.is_none() || c.is_ascii_digit()) {
                 self.text.push(c);
                 return self.typed(g);
             }

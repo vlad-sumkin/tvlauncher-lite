@@ -1,3 +1,9 @@
+> **Форк `vlad-sumkin/tvlauncher`** (автосинхронизация с `Mokto/tvlauncher`):
+> - Полная русская локализация интерфейса и экранная клавиатура RU/EN (ЙЦУКЕН / QWERTY).
+> - Поддержка сторонних клиентов **Bolli YouTube** (`org.bolli.youtube`) и **Litefin** (`org.litefin.app`) с выбором приложения в настройках.
+> - Полная интеграция **Lampa (`lampa.tv`)** через CUB API: вход по коду, строка «Продолжить в Lampa», вкладка «Lampa» с закладками/историей и глобальный поиск. Для открытия карточек в Lampa подключите мост [`docs/lampa-bridge.js`](docs/lampa-bridge.js).
+> - Репозиторий Homebrew Channel: `https://raw.githubusercontent.com/vlad-sumkin/tvlauncher/feed/repo.json`
+
 # tvlauncher
 
 **A native Home screen and media player for rooted LG webOS TVs.**

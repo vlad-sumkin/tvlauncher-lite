@@ -1,0 +1,130 @@
+name: Auto Sync Upstream & Release
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      force_tag:
+        description: 'Optional upstream release tag (e.g. v0.8.0). Defaults to latest vX.Y.Z release.'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: auto-sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      upstream_tag: ${{ steps.check.outputs.upstream_tag }}
+      needs_sync: ${{ steps.check.outputs.needs_sync }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check upstream latest release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_REPO: Mokto/tvlauncher
+          FORCE_TAG: ${{ inputs.force_tag }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os, re, urllib.request
+
+          repo = os.environ["UPSTREAM_REPO"]
+          own = os.environ["GITHUB_REPOSITORY"]
+          forced = os.environ.get("FORCE_TAG", "").strip()
+          headers = {
+              "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "tvlauncher-fork-sync",
+          }
+
+          def get_json(url):
+              req = urllib.request.Request(url, headers=headers)
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  return json.loads(resp.read().decode("utf-8"))
+
+          if forced:
+              tag = forced
+          else:
+              releases = get_json(f"https://api.github.com/repos/{repo}/releases?per_page=20")
+              tag = next(
+                  (r["tag_name"] for r in releases if not r.get("draft") and not r.get("prerelease") and re.match(r"^v\d+\.\d+\.\d+$", r["tag_name"])),
+                  "",
+              )
+          if not re.match(r"^v\d+\.\d+\.\d+$", tag):
+              raise ValueError(f"Unexpected upstream release tag: {tag}")
+
+          already = False
+          try:
+              own_rel = get_json(f"https://api.github.com/repos/{own}/releases/tags/{tag}")
+              already = any(a["name"].endswith("_arm.ipk") for a in own_rel.get("assets", []))
+          except Exception:
+              already = False
+
+          print(f"upstream_tag={tag}")
+          print(f"needs_sync={'false' if already and not forced else 'true'}")
+          PY
+
+      - name: Merge upstream tag into main
+        if: steps.check.outputs.needs_sync == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_REPO: Mokto/tvlauncher
+          UPSTREAM_TAG: ${{ steps.check.outputs.upstream_tag }}
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: |
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git" || true
+          git fetch upstream "refs/tags/${UPSTREAM_TAG}:refs/tags/upstream-${UPSTREAM_TAG}"
+          if git merge-base --is-ancestor "refs/tags/upstream-${UPSTREAM_TAG}" HEAD; then
+            echo "Already contains ${UPSTREAM_TAG}, no merge needed."
+            exit 0
+          fi
+          set +e
+          git merge --no-edit "refs/tags/upstream-${UPSTREAM_TAG}" > /tmp/merge.log 2>&1
+          RC=$?
+          set -e
+          cat /tmp/merge.log
+          if [ "$RC" -ne 0 ]; then
+            CONFLICTS="$(git diff --name-only --diff-filter=U || true)"
+            {
+              echo "Auto-sync with upstream \`${UPSTREAM_TAG}\` failed (exit \`${RC}\`)."
+              echo ""
+              if [ -n "$CONFLICTS" ]; then
+                echo "### Conflicting files"
+                echo '```'
+                echo "$CONFLICTS"
+                echo '```'
+              fi
+              echo "### Tail of merge log"
+              echo '```'
+              tail -n 50 /tmp/merge.log
+              echo '```'
+            } > /tmp/issue-body.md
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "Auto-sync conflict: ${UPSTREAM_TAG}" --body-file /tmp/issue-body.md || true
+            git merge --abort || true
+            exit 1
+          fi
+          git push origin HEAD:main
+
+  release:
+    needs: check
+    if: needs.check.outputs.needs_sync == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build.yml
+    with:
+      tag: ${{ needs.check.outputs.upstream_tag }}

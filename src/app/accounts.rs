@@ -39,8 +39,8 @@ fn move_card(i: usize, count: usize, dx: i32, dy: i32) -> usize {
 impl Picker {
     fn new(g: &Gfx, target: Target, cards: Vec<Card>, selected: usize, note: &str) -> Self {
         let (title, help) = match target {
-            Target::Profile => ("Who’s watching?", "Choose a profile and press OK"),
-            Target::Picture(_) => ("Choose a profile picture", "OK to use this picture   Back to cancel"),
+            Target::Profile => ("Кто смотрит?", "Выберите профиль и нажмите OK"),
+            Target::Picture(_) => ("Выберите аватар профиля", "OK — применить   Назад — отмена"),
         };
         Self {
             target,
@@ -173,9 +173,9 @@ impl App {
         if self.profiles[i].pin.is_empty() {
             self.reload_profile(Some(i), None);
         } else if self.pin_retry.is_some_and(|until| until > Instant::now()) {
-            self.choose_profile(i, "Try again in a few seconds");
+            self.choose_profile(i, "Повторите попытку через несколько секунд");
         } else {
-            self.ask(Ask::Unlock(i), "", &self.profiles[i].name.clone(), "PIN", "");
+            self.ask(Ask::Unlock(i), "", &self.profiles[i].name.clone(), "ПИН-код", "");
         }
     }
 
@@ -187,33 +187,33 @@ impl App {
                 act: Act::Profile(i),
                 title: p.name.clone(),
                 desc: if Some(i) == self.active {
-                    "Watching now"
+                    "Сейчас активен"
                 } else if p.pin.is_empty() {
-                    "No PIN"
+                    "Без ПИН-кода"
                 } else {
-                    "PIN protected"
+                    "Защищён ПИН-кодом"
                 }
                 .into(),
                 value: Value::Profile {
                     avatar: p.avatar,
-                    role: p.role.label().into(),
+                    role: p.role.display_label().into(),
                 },
             })
             .chain(std::iter::once(Entry {
                 act: Act::AddProfile,
-                title: "Add profile".into(),
-                desc: "Create a Manager, Adult or Kid profile.".into(),
-                value: Value::Text("Add".into()),
+                title: "Добавить профиль".into(),
+                desc: "Создать профиль: администратор, взрослый или детский.".into(),
+                value: Value::Text("Добавить".into()),
             }))
             .collect()
     }
 
     pub(super) fn add_profile(&mut self) {
         self.show_menu(
-            "Choose a role",
+            "Выберите роль",
             Role::ALL
                 .into_iter()
-                .map(|r| (Opt::NewProfile(r), r.label().into()))
+                .map(|r| (Opt::NewProfile(r), r.display_label().into()))
                 .collect(),
             0,
         );
@@ -238,37 +238,41 @@ impl App {
         let mut rows = vec![
             row(
                 Act::ProfileName,
-                "Name",
-                "The name shown in the profile picker.",
+                "Имя",
+                "Имя, отображаемое при выборе профиля.",
                 &p.name,
             ),
             row(
                 Act::ProfilePicture,
-                "Profile picture",
-                "Choose a Midnight Matinee character.",
+                "Аватар профиля",
+                "Выберите персонажа для профиля.",
                 avatars::NAMES[p.avatar],
             ),
             row(
                 Act::ProfilePin,
-                "Profile PIN",
-                "Optional four-digit code to open this profile.",
-                if p.pin.is_empty() { "Set PIN" } else { "Change PIN" },
+                "ПИН-код профиля",
+                "Необязательный 4-значный код для входа.",
+                if p.pin.is_empty() {
+                    "Задать ПИН"
+                } else {
+                    "Сменить ПИН"
+                },
             ),
         ];
         if !p.pin.is_empty() {
             rows.push(row(
                 Act::RemovePin,
-                "Remove PIN",
-                "This profile will open without a code.",
-                "Remove",
+                "Удалить ПИН-код",
+                "Профиль будет открываться без кода.",
+                "Удалить",
             ));
         }
         if self.can_delete_profile(i) {
             rows.push(row(
                 Act::DeleteProfile,
-                "Delete profile",
-                "Removes this profile’s settings, sign-ins and cache from this TV.",
-                "Delete",
+                "Удалить профиль",
+                "Удаляет настройки, аккаунты и кэш этого профиля с ТВ.",
+                "Удалить",
             ));
         }
         rows
@@ -290,8 +294,8 @@ impl App {
         let count = apps.iter().filter(|(_, id)| p.allows(id)).count();
         std::iter::once(Entry {
             act: Act::None,
-            title: format!("{count} apps allowed"),
-            desc: "Only apps turned on here appear for this Kid profile. OK on an app to toggle it.".into(),
+            title: format!("Разрешено приложений: {count}"),
+            desc: "В детском профиле видны только включённые приложения. OK — переключить.".into(),
             value: Value::Text(String::new()),
         })
         .chain(apps.into_iter().enumerate().map(|(n, (title, id))| Entry {
@@ -349,7 +353,7 @@ impl App {
 
     fn profile_save_error(&mut self, e: std::io::Error) -> bool {
         log(&format!("profiles: {e}"));
-        self.show_menu("Could not save the profile", vec![(Opt::Close, "OK".into())], 0);
+        self.show_menu("Не удалось сохранить профиль", vec![(Opt::Close, "ОК".into())], 0);
         false
     }
 
@@ -377,8 +381,8 @@ impl App {
         if let Err(e) = profiles::clear_data(&self.luna.root, slot) {
             log(&format!("profiles: could not clear deleted profile data: {e}"));
             self.show_menu(
-                "Profile deleted, but local data could not be cleared",
-                vec![(Opt::Close, "OK".into())],
+                "Профиль удалён, но не удалось очистить локальные данные",
+                vec![(Opt::Close, "ОК".into())],
                 0,
             );
         }
@@ -390,25 +394,25 @@ impl App {
         }
         match *opt {
             Opt::NewProfile(r) if self.editing.is_none() && self.device_settings.is_none() => {
-                self.ask(Ask::NewProfile(r), "New profile", r.label(), "Name", "")
+                self.ask(Ask::NewProfile(r), "Новый профиль", r.display_label(), "Имя", "")
             }
             Opt::RenameProfile(i) => self.ask(
                 Ask::ProfileName(i),
-                "Rename profile",
-                "Choose a name.",
-                "Name",
+                "Переименовать профиль",
+                "Введите новое имя.",
+                "Имя",
                 &self.profiles[i].name.clone(),
             ),
             Opt::ProfilePin(i) => self.ask(
                 Ask::ProfilePin(i),
-                "Profile PIN",
-                "Choose a 4-digit PIN.",
-                "New PIN",
+                "ПИН-код профиля",
+                "Введите 4-значный ПИН-код.",
+                "Новый ПИН",
                 "",
             ),
             Opt::RemovePin(i) => self.show_menu(
-                "Remove this profile’s PIN?",
-                vec![(Opt::Close, "Cancel".into()), (Opt::ClearPin(i), "Remove PIN".into())],
+                "Удалить ПИН-код этого профиля?",
+                vec![(Opt::Close, "Отмена".into()), (Opt::ClearPin(i), "Удалить ПИН".into())],
                 0,
             ),
             Opt::ClearPin(i) => {
@@ -420,10 +424,10 @@ impl App {
             }
             Opt::ProfilePicture(i) => self.choose_picture(i),
             Opt::ConfirmDeleteProfile(i) if self.can_delete_profile(i) => self.show_menu(
-                &format!("Delete “{}” and its data from this TV?", self.profiles[i].name),
+                &format!("Удалить «{}» и все его данные с этого ТВ?", self.profiles[i].name),
                 vec![
-                    (Opt::Close, "Cancel".into()),
-                    (Opt::DeleteProfile(i), "Delete profile".into()),
+                    (Opt::Close, "Отмена".into()),
+                    (Opt::DeleteProfile(i), "Удалить профиль".into()),
                 ],
                 0,
             ),
@@ -441,7 +445,7 @@ impl App {
                 self.reload_profile(Some(i), None);
             } else {
                 self.pin_retry = Some(Instant::now() + Duration::from_secs(3));
-                self.choose_profile(i, "Wrong PIN · try again in a few seconds");
+                self.choose_profile(i, "Неверный ПИН-код · повторите через пару секунд");
             }
             return;
         }
@@ -477,9 +481,9 @@ impl App {
             Ask::ProfilePin(i) if value.len() == profiles::NEW_PIN_LEN && profiles::valid_pin(&value) => {
                 return self.ask(
                     Ask::ConfirmPin(i, value),
-                    "Confirm PIN",
-                    "Enter the new PIN again.",
-                    "PIN",
+                    "Подтвердите ПИН-код",
+                    "Введите новый ПИН-код ещё раз.",
+                    "ПИН-код",
                     "",
                 );
             }
@@ -490,27 +494,27 @@ impl App {
             Ask::ConfirmPin(i, _) => {
                 return self.ask(
                     Ask::ProfilePin(i),
-                    "Profile PIN",
-                    "The PINs didn't match. Enter a new PIN.",
-                    "New PIN",
+                    "ПИН-код профиля",
+                    "ПИН-коды не совпали. Введите новый код.",
+                    "Новый ПИН",
                     "",
                 );
             }
             Ask::ProfileName(i) => {
                 return self.ask(
                     Ask::ProfileName(i),
-                    "Rename profile",
-                    "Use a name of 1–20 characters.",
-                    "Name",
+                    "Переименовать профиль",
+                    "Имя должно быть длиной от 1 до 20 символов.",
+                    "Имя",
                     &value,
                 )
             }
             Ask::NewProfile(r) => {
                 return self.ask(
                     Ask::NewProfile(r),
-                    "New profile",
-                    "Use a name of 1–20 characters.",
-                    "Name",
+                    "Новый профиль",
+                    "Имя должно быть длиной от 1 до 20 символов.",
+                    "Имя",
                     &value,
                 )
             }

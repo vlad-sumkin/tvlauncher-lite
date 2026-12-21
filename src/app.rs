@@ -8,6 +8,7 @@ use crate::gfx::*;
 use crate::iptv::{self, Channel, Got, Guide};
 use crate::jellyfin::{self, Watch, DEFAULT_APP};
 use crate::keyboard::{Prompt, Typed};
+use crate::lampa::{self, Tile as LampaTile};
 use crate::login::{Login, Signed};
 use crate::plex::{self, Tile as PlexTile};
 use crate::profiles::{self, Profile, Role};
@@ -29,35 +30,40 @@ const HOLD_MS: u32 = 700;
 const DISMISSED_MAX: usize = 200;
 
 /// How films are delivered (`film::DIRECT`), as Settings words it.
-const DIRECT_MODES: [(&str, &str); 3] = [("auto", "Automatic"), ("off", "Off"), ("force", "Forced")];
+const DIRECT_MODES: [(&str, &str); 3] = [("auto", "Авто"), ("off", "Выкл."), ("force", "Принудительно")];
 
 /// What follows an episode (`Prefs::next_ep`), as Settings words it.
-const NEXT_MODES: [(&str, &str); 3] = [("countdown", "Countdown"), ("credits", "After credits"), ("off", "Off")];
+const NEXT_MODES: [(&str, &str); 3] = [
+    ("countdown", "Обратный отсчёт"),
+    ("credits", "После титров"),
+    ("off", "Выкл."),
+];
 
 /// The choices of the server's streaming quality, in Mbps; 0 is no limit.
 const QUALITIES: [u32; 7] = [0, 40, 20, 12, 8, 4, 2];
 
 /// How subtitles start (`film::pick`), as Settings words it.
 const SUB_MODES: [(&str, &str); 5] = [
-    ("default", "Server's choice"),
-    ("off", "Off"),
-    ("on", "Always on"),
-    ("forced", "Forced only"),
-    ("smart", "Foreign audio only"),
+    ("default", "Выбор сервера"),
+    ("off", "Выкл."),
+    ("on", "Всегда вкл."),
+    ("forced", "Только форсированные"),
+    ("smart", "Только на иностр. аудио"),
 ];
 /// How long a featured movie or series stays on Home before the next one.
 const FEATURED_MS: u32 = 30_000;
 const PINNED: usize = 0;
 const WATCH: usize = 1;
 const PLEX: usize = 2;
-const YOUTUBE: usize = 3;
-const APPS: usize = 4;
-const INPUTS: usize = 5;
+const LAMPA: usize = 3;
+const YOUTUBE: usize = 4;
+const APPS: usize = 5;
+const INPUTS: usize = 6;
 
 /// The size of a row's cards, as on Android TV: pictures to watch are large, apps and inputs small.
 fn card_size(row: usize) -> (f32, f32) {
     match row {
-        WATCH | PLEX | YOUTUBE => (384.0, 216.0),
+        WATCH | PLEX | LAMPA | YOUTUBE => (384.0, 216.0),
         _ => (256.0, 144.0),
     }
 }
@@ -91,8 +97,12 @@ enum Opt {
     SignOut,
     RefreshYoutube,
     YoutubeSignOut,
+    UseYtApp(String),
     RefreshPlex,
     PlexSignOut,
+    RefreshLampa,
+    LampaSignOut,
+    UseLampaApp(String),
     /// Open Plex items in the app with this id.
     UsePlexApp(String),
     /// Open Jellyfin items in the app with this id.
@@ -203,10 +213,27 @@ struct Jelly {
     pub res: Receiver<Option<Vec<Watch>>>,
 }
 
-/// The Jellyfin or the Plex libraries, a tab each: their pages and the threads that refresh them and fetch their
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LibKind {
+    Jellyfin,
+    Plex,
+    Lampa,
+}
+
+impl LibKind {
+    fn pre(self) -> &'static str {
+        match self {
+            LibKind::Jellyfin => library::JELLYFIN,
+            LibKind::Plex => library::PLEX,
+            LibKind::Lampa => library::LAMPA,
+        }
+    }
+}
+
+/// The Jellyfin, Plex or Lampa libraries, a tab each: their pages and the threads that refresh them and fetch their
 /// pictures.
 struct Lib {
-    plex: bool,
+    kind: LibKind,
     refresh: Sender<bool>,
     res: Receiver<library::Got>,
     views: Vec<library::View>,
@@ -222,6 +249,13 @@ struct Px {
     cfg: plex::Config,
     refresh: Sender<()>,
     res: Receiver<Option<Vec<PlexTile>>>,
+}
+
+/// The signed-in Lampa (CUB) account and its refresh thread.
+struct Lmp {
+    cfg: lampa::Config,
+    refresh: Sender<bool>,
+    res: Receiver<Option<Vec<LampaTile>>>,
 }
 
 /// The live TV source, its channels and guide, the TV tab and the threads that refresh them and fetch logos.
@@ -285,6 +319,7 @@ pub struct App {
     jf_pending: bool,
     yt_pending: bool,
     px_pending: bool,
+    lmp_pending: bool,
     /// Set while an app is being uninstalled; the app list is read again when it ends.
     rm_rx: Option<Receiver<()>>,
     /// `hbr.sh status` as last read, and the install or removal running now.
@@ -298,6 +333,7 @@ pub struct App {
     jf: Option<Jelly>,
     yt: Option<Yt>,
     px: Option<Px>,
+    lmp: Option<Lmp>,
     tv: Option<Tv>,
     tv_pending: bool,
     libs: Vec<Lib>,
@@ -375,7 +411,11 @@ impl App {
         let profile_label = active
             .filter(|_| profiles.len() > 1)
             .and_then(|i| g.text(g.f_label, &jellyfin::clip(&profiles[i].name, 13), 0));
-        let empty_profile = g.text(g.f_row, "No apps are allowed. Press Up to reach the top bar.", 0);
+        let empty_profile = g.text(
+            g.f_row,
+            "Нет разрешённых приложений. Нажмите Вверх для перехода к меню.",
+            0,
+        );
         let jf = active.and_then(|_| jellyfin::Config::load(&profile_root)).map(|cfg| {
             let (refresh, res) = jellyfin::spawn(profile_root.clone(), cfg.clone(), wake);
             Jelly { cfg, refresh, res }
@@ -383,12 +423,13 @@ impl App {
         let prefetch_live = Arc::new(());
         let prefetch = detail::prefetch(profile_root.clone(), Arc::downgrade(&prefetch_live));
         let rows = vec![
-            Row::new("Pinned apps"),
-            Row::new("Continue watching"),
-            Row::new("Continue watching on Plex"),
-            Row::new("Recommended on YouTube"),
-            Row::new("Apps"),
-            Row::new("Inputs"),
+            Row::new("Закреплённые"),
+            Row::new("Продолжить в Jellyfin"),
+            Row::new("Продолжить в Plex"),
+            Row::new("Продолжить в Lampa"),
+            Row::new("Рекомендации YouTube"),
+            Row::new("Приложения"),
+            Row::new("Входы"),
         ];
         let discovery_config = active
             .filter(|&i| profiles[editing.unwrap_or(i)].role != Role::Kid)
@@ -433,6 +474,7 @@ impl App {
             jf_pending: false,
             yt_pending: false,
             px_pending: false,
+            lmp_pending: false,
             rm_rx: None,
             hbr: None,
             hbr_rx: None,
@@ -443,6 +485,7 @@ impl App {
             jf,
             yt: None,
             px: None,
+            lmp: None,
             tv: None,
             tv_pending: false,
             libs: vec![],
@@ -493,7 +536,7 @@ impl App {
                 app.rows[WATCH].items = cached;
             }
             app.jf_pending = jf.refresh.send(()).is_ok();
-            app.start_lib(false);
+            app.start_lib(LibKind::Jellyfin);
         }
         if let Some(cfg) = plex::Config::load(&app.profile_root) {
             let plex_app = app.plex_app();
@@ -506,10 +549,25 @@ impl App {
             }
             app.start_plex(cfg);
         }
+        if let Some(cfg) = lampa::Config::load(&app.profile_root) {
+            let lampa_app = app.lampa_app();
+            if !app.row_off(LAMPA) {
+                app.rows[LAMPA].items = lampa::cached(&app.profile_root)
+                    .iter()
+                    .map(|t| t.item(&lampa_app))
+                    .filter(|i| !app.prefs.watching_hidden(&i.key, now))
+                    .collect();
+            }
+            app.start_lampa(cfg, false);
+        }
         if !app.kid() {
             if app.editing.is_none() {
                 if let Some(cfg) = youtube::Config::load(&app.luna.root) {
-                    app.rows[YOUTUBE].items = youtube::cached(&app.luna.root).iter().map(Tile::item).collect();
+                    let yt_app = app.yt_app();
+                    app.rows[YOUTUBE].items = youtube::cached(&app.luna.root)
+                        .iter()
+                        .map(|t| t.item(&yt_app))
+                        .collect();
                     app.start_youtube(cfg, false);
                 }
             }
@@ -645,7 +703,7 @@ impl App {
                     log(&format!("play: {e}"));
                     self.tv_note = self
                         .g
-                        .text(self.g.f_sub, &format!("The player could not start: {e}"), 1100);
+                        .text(self.g.f_sub, &format!("Не удалось запустить плеер: {e}"), 1100);
                     return;
                 }
             }
@@ -694,6 +752,7 @@ impl App {
             || self.jf_pending
             || self.yt_pending
             || self.px_pending
+            || self.lmp_pending
             || self.tv_pending
             || self.rm_rx.is_some()
             || self.tv_info_rx.is_some()
@@ -704,7 +763,56 @@ impl App {
     }
 
     fn jf_app(&self) -> String {
-        self.prefs.jf_app.clone().unwrap_or_else(|| DEFAULT_APP.into())
+        if let Some(id) = &self.prefs.jf_app {
+            return id.clone();
+        }
+        self.all_apps()
+            .map(|i| i.id.as_str())
+            .find(|id| *id == DEFAULT_APP)
+            .or_else(|| {
+                self.all_apps()
+                    .find(|i| {
+                        let name = format!("{} {}", i.id, i.title).to_lowercase();
+                        ["litefin", "jelly", "moonfin", "moonfish"]
+                            .iter()
+                            .any(|k| name.contains(k))
+                    })
+                    .map(|i| i.id.as_str())
+            })
+            .unwrap_or(DEFAULT_APP)
+            .into()
+    }
+
+    fn yt_app(&self) -> String {
+        if let Some(id) = &self.prefs.yt_app {
+            return id.clone();
+        }
+        self.all_apps()
+            .map(|i| i.id.as_str())
+            .find(|id| *id == "org.bolli.youtube")
+            .or_else(|| self.all_apps().map(|i| i.id.as_str()).find(|id| *id == youtube::APP))
+            .or_else(|| {
+                self.all_apps()
+                    .find(|i| {
+                        let name = format!("{} {}", i.id, i.title).to_lowercase();
+                        ["youtube", "bolli", "smarttube"].iter().any(|k| name.contains(k))
+                    })
+                    .map(|i| i.id.as_str())
+            })
+            .unwrap_or(youtube::APP)
+            .into()
+    }
+
+    fn lampa_app(&self) -> String {
+        if let Some(id) = &self.prefs.lampa_app {
+            return id.clone();
+        }
+        self.all_apps()
+            .map(|i| i.id.as_str())
+            .find(|id| *id == lampa::DEFAULT_APP)
+            .or_else(|| self.all_apps().map(|i| i.id.as_str()).find(|id| id.contains("lampa")))
+            .unwrap_or(lampa::DEFAULT_APP)
+            .into()
     }
 
     /// The app that opens Plex items: the one chosen in Settings, else PlxNative, else any Plex app that is installed.
@@ -746,37 +854,37 @@ impl App {
         };
         let device_sections = [
             (
-                "Shared media",
+                "Общее медиа",
                 Icon::Server,
-                "YouTube account, live TV channels and guide.",
+                "Аккаунт YouTube, ТВ-каналы и программа передач.",
+            ),
+            ("Автозапуск", Icon::Power, "Запускать ли лаунчер вместе с телевизором."),
+            (
+                "Реклама и приватность",
+                Icon::Lock,
+                "Блокировка рекламы, трекинга и телеметрии LG.",
             ),
             (
-                "Startup",
-                Icon::Power,
-                "Decide whether the launcher starts with the TV.",
-            ),
-            ("Ads and privacy", Icon::Lock, "Manage LG ads, tracking and telemetry."),
-            (
-                "Receiver setup",
+                "Настройка ресивера",
                 Icon::Audio,
-                "Configure the TV’s eARC support for lossless audio.",
+                "Поддержка eARC для звука без потерь.",
             ),
             (
-                "Diagnostics",
+                "Диагностика",
                 Icon::Info,
-                "TV and launcher versions, and when libraries last refreshed.",
+                "Версии ТВ и лаунчера, время обновления библиотек.",
             ),
         ];
         if self.editing.is_none() && self.device_settings.is_none() {
             return vec![
-                category("Profiles", Icon::Person, self.profile_entries()),
+                category("Профили", Icon::Person, self.profile_entries()),
                 category(
-                    "This TV",
+                    "Этот ТВ",
                     Icon::Tv,
                     device_sections
                         .iter()
                         .enumerate()
-                        .map(|(i, (name, _, desc))| entry(Act::ThisTv(i), name, desc, text("Open")))
+                        .map(|(i, (name, _, desc))| entry(Act::ThisTv(i), name, desc, text("Открыть")))
                         .collect(),
                 ),
             ];
@@ -785,69 +893,114 @@ impl App {
         let app = self
             .all_apps()
             .find(|i| i.id == id)
-            .map_or_else(|| format!("{id} (not installed)"), |i| i.title.clone());
+            .map_or_else(|| format!("{id} (не установлено)"), |i| i.title.clone());
         let jellyfin = vec![
             entry(
                 Act::Jellyfin,
-                "Jellyfin account",
+                "Аккаунт Jellyfin",
                 if self.kid() {
-                    "Use a restricted Jellyfin account. Hiding tabs is not a content restriction."
+                    "Используйте ограниченный аккаунт Jellyfin. Скрытие вкладок не ограничивает доступ."
                 } else {
-                    "Connect Jellyfin libraries and Continue watching."
+                    "Библиотеки и «Продолжить просмотр» из Jellyfin."
                 },
                 match &self.jf {
                     Some(jf) => text(&jf.cfg.user),
-                    None => text("Sign in"),
+                    None => text("Войти"),
                 },
             ),
             entry(
                 Act::JfApp,
-                "Jellyfin external app",
-                "Open Jellyfin titles in this app when not using the built-in player.",
+                "Приложение Jellyfin",
+                "Открывать фильмы Jellyfin в этом приложении (например, Litefin или Native Jelly).",
                 text(&app),
             ),
             entry(
                 Act::Watching(WATCH),
-                "Jellyfin Continue watching",
-                "Show unfinished Jellyfin films and episodes on Home.",
+                "Продолжить в Jellyfin",
+                "Показывать недосмотренные фильмы и сериалы Jellyfin на главной.",
                 Value::Switch(!self.row_off(WATCH)),
             ),
         ];
-        let youtube = vec![entry(
-            Act::Youtube,
-            "YouTube account",
-            "Shared recommendations. Uses the sign-in of YouTube’s TV app.",
-            text(if self.yt.is_some() { "Signed in" } else { "Sign in" }),
-        )];
+        let yt_app = self.yt_app();
+        let yt_title = self
+            .all_apps()
+            .find(|i| i.id == yt_app)
+            .map_or_else(|| format!("{yt_app} (не установлено)"), |i| i.title.clone());
+        let youtube = vec![
+            entry(
+                Act::Youtube,
+                "Аккаунт YouTube",
+                "Общие рекомендации с главной YouTube TV.",
+                text(if self.yt.is_some() {
+                    "Вход выполнен"
+                } else {
+                    "Войти"
+                }),
+            ),
+            entry(
+                Act::YtApp,
+                "Приложение YouTube",
+                "Открывать видео и поиск YouTube в этом приложении.",
+                text(&yt_title),
+            ),
+        ];
+        let lampa_app = self.lampa_app();
+        let lampa_title = self
+            .all_apps()
+            .find(|i| i.id == lampa_app)
+            .map_or_else(|| format!("{lampa_app} (не установлено)"), |i| i.title.clone());
+        let lampa = vec![
+            entry(
+                Act::Lampa,
+                "Lampa (CUB)",
+                "Синхронизация закладок, «Смотрю» и истории из аккаунта CUB.",
+                match &self.lmp {
+                    Some(l) => text(&l.cfg.display_name()),
+                    None => text("Войти"),
+                },
+            ),
+            entry(
+                Act::LampaApp,
+                "Приложение Lampa",
+                "Открывать карточки фильмов и сериалов Lampa в этом приложении.",
+                text(&lampa_title),
+            ),
+            entry(
+                Act::Watching(LAMPA),
+                "Продолжить в Lampa",
+                "Показывать недавние фильмы и сериалы Lampa на главной.",
+                Value::Switch(!self.row_off(LAMPA)),
+            ),
+        ];
         let plex_app = self.plex_app();
         let plex_title = self
             .all_apps()
             .find(|i| i.id == plex_app)
-            .map_or_else(|| format!("{plex_app} (not installed)"), |i| i.title.clone());
+            .map_or_else(|| format!("{plex_app} (не установлено)"), |i| i.title.clone());
         let plex = vec![
             entry(
                 Act::Plex,
-                "Plex account",
+                "Аккаунт Plex",
                 if self.kid() {
-                    "Use a restricted Plex account. Hiding tabs is not a content restriction."
+                    "Используйте ограниченный аккаунт Plex. Скрытие вкладок не ограничивает доступ."
                 } else {
-                    "Connect Plex libraries and Continue watching."
+                    "Библиотеки и «Продолжить просмотр» из Plex."
                 },
                 match &self.px {
                     Some(px) => text(&px.cfg.user),
-                    None => text("Sign in"),
+                    None => text("Войти"),
                 },
             ),
             entry(
                 Act::PlexApp,
-                "Plex external app",
-                "PlxNative opens the title directly; other apps only start.",
+                "Приложение Plex",
+                "PlxNative открывает сразу нужный фильм; остальные приложения — просто запускаются.",
                 text(&plex_title),
             ),
             entry(
                 Act::Watching(PLEX),
-                "Plex Continue watching",
-                "Show unfinished Plex films and episodes on Home.",
+                "Продолжить в Plex",
+                "Показывать недосмотренные фильмы и сериалы Plex на главной.",
                 Value::Switch(!self.row_off(PLEX)),
             ),
         ];
@@ -856,32 +1009,32 @@ impl App {
             .find(|m| m.0 == self.prefs.direct)
             .map_or(DIRECT_MODES[0].1, |m| m.1);
         let quality = match self.prefs.max_mbps {
-            0 => "Maximum".to_string(),
-            m => format!("{m} Mbps"),
+            0 => "Максимум".to_string(),
+            m => format!("{m} Мбит/с"),
         };
         let player = vec![
             entry(
                 Act::JfPlayer,
-                "Play in the launcher",
-                "Plays Jellyfin and Plex films with the launcher's own player. Collections and what it cannot start still open in the app.",
+                "Встроенный плеер",
+                "Воспроизводить фильмы Jellyfin и Plex встроенным плеером лаунчера.",
                 Value::Switch(self.prefs.jf_player),
             ),
             entry(
                 Act::Direct,
-                "Direct Play",
-                "Automatic plays the file as it is when the TV can. Off always has the server convert. Forced never does, and says why.",
+                "Прямое воспроизведение",
+                "Авто — напрямую, если ТВ поддерживает. Выкл. — всегда конвертировать на сервере. Принудительно — только напрямую.",
                 text(direct),
             ),
             entry(
                 Act::Quality,
-                "Streaming quality",
-                "The most the server may send when it converts a film: lower it on a slow connection. Direct Play is not limited.",
+                "Качество потока",
+                "Лимит битрейта при конвертации на сервере. Не ограничивает прямое воспроизведение.",
                 text(&quality),
             ),
             entry(
                 Act::NextEp,
-                "Next episode",
-                "Countdown offers it on a card when the credits begin. After credits waits for the end. Off stops there.",
+                "Следующая серия",
+                "Обратный отсчёт — при начале титров. После титров — в конце. Выкл. — остановить.",
                 text(NEXT_MODES.iter().find(|m| m.0 == self.prefs.next_ep).map_or(NEXT_MODES[0].1, |m| m.1)),
             ),
         ];
@@ -896,42 +1049,42 @@ impl App {
         let audio = vec![
             entry(
                 Act::AudioLang,
-                "Audio language",
-                "The language films start in, when the file has a track in it. Otherwise the server's choice.",
-                text(&language(&self.prefs.audio_lang, "Server's choice")),
+                "Язык аудио",
+                "Предпочитаемая звуковая дорожка, если она есть в файле.",
+                text(&language(&self.prefs.audio_lang, "Выбор сервера")),
             ),
             entry(
                 Act::SubMode,
-                "Subtitles",
-                "When subtitles start. Foreign audio only: when the audio is not in the subtitle language.",
+                "Субтитры",
+                "Когда включать субтитры. «Только на иностр. аудио» — если язык аудио отличается.",
                 text(sub_mode),
             ),
             entry(
                 Act::SubLang,
-                "Subtitle language",
-                "The language of the subtitles that start. Without one it is the audio language.",
-                text(&language(&self.prefs.sub_lang, "Same as audio")),
+                "Язык субтитров",
+                "Предпочитаемый язык субтитров при автоматическом включении.",
+                text(&language(&self.prefs.sub_lang, "Как у аудио")),
             ),
             entry(
                 Act::Lossless,
-                "Lossless audio to a receiver",
-                "Send DTS and DTS-HD MA unchanged. For TrueHD, Atmos and DTS:X, see This TV → Receiver setup.",
+                "Звук без потерь (eARC)",
+                "Передавать DTS и DTS-HD MA без перекодирования. Для TrueHD/Atmos см. «Настройка ресивера».",
                 Value::Switch(self.prefs.lossless),
             ),
         ];
         let receiver = {
             let state = match self.hbr.as_deref() {
-                _ if self.hbr_rx.is_some() => "Working...",
-                Some(s) if s.contains("not installed") => "Not installed",
-                Some(s) if s.contains("active") && !s.contains("not active") => "Installed",
-                Some(s) if s.contains("not active") => "Restart the TV",
-                Some(s) if s.contains("REFUSED") => "Refused",
-                _ => "Unknown",
+                _ if self.hbr_rx.is_some() => "Выполняется…",
+                Some(s) if s.contains("not installed") => "Не установлен",
+                Some(s) if s.contains("active") && !s.contains("not active") => "Установлен",
+                Some(s) if s.contains("not active") => "Перезагрузите ТВ",
+                Some(s) if s.contains("REFUSED") => "Отклонено",
+                _ => "Неизвестно",
             };
             vec![entry(
                 Act::Hbr,
-                "Atmos, TrueHD and DTS:X (root)",
-                "Installs a kernel module that opens the 8-channel eARC link TrueHD, Atmos and DTS:X need. Tested on an LG C1 (03.53.45) only.",
+                "Atmos, TrueHD и DTS:X (root)",
+                "Модуль ядра для 8-канального eARC (TrueHD, Atmos, DTS:X). Проверен только на LG C1 (03.53.45).",
                 text(state),
             )]
         };
@@ -943,29 +1096,29 @@ impl App {
         let tv = vec![
             entry(
                 Act::TvSource,
-                "Channels",
-                "Your own M3U playlist or Xtream Codes login. They appear in a TV tab.",
+                "Каналы",
+                "Ваш плейлист M3U или аккаунт Xtream Codes (появится вкладка «ТВ»).",
                 text(&match tv_cfg.map(|c| &c.source) {
                     Some(iptv::Source::M3u(url)) => jellyfin::clip(&host(url), 18),
                     Some(iptv::Source::Xtream { server, .. }) => jellyfin::clip(&host(server), 18),
-                    None => "Set up".into(),
+                    None => "Настроить".into(),
                 }),
             ),
             entry(
                 Act::TvGuide,
-                "Guide",
-                "An XMLTV address for what is on now and next, if the channels bring none.",
+                "Программа (EPG)",
+                "Адрес XMLTV-телегида, если плейлист не содержит собственный.",
                 text(&match tv_cfg.and_then(|c| c.guide.as_deref()) {
                     Some(url) => jellyfin::clip(&host(url), 18),
-                    None => "Automatic".into(),
+                    None => "Авто".into(),
                 }),
             ),
         ];
         let describe = |key: &str| match key {
-            "ads" => "Stops the ads on LG's home screen and the servers that deliver them.",
-            "tracking" => "Stops the TV from reporting what is on screen.",
-            "logs" => "Stops LG's diagnostic and analytics logging.",
-            _ => "Stops LG's recommendations and promotions.",
+            "ads" => "Отключает рекламу на экране LG и серверы показа.",
+            "tracking" => "Запрещает отслеживание просматриваемого контента.",
+            "logs" => "Останавливает диагностическую и аналитическую телеметрию LG.",
+            _ => "Отключает рекомендации и промо-баннеры LG.",
         };
         let privacy = DEBLOAT
             .iter()
@@ -976,8 +1129,8 @@ impl App {
             .collect();
         let startup = vec![entry(
             Act::Boot,
-            "Start as Home",
-            "Opens this launcher as the Home screen every time the TV starts. If it keeps crashing, LG's Home comes back.",
+            "Запускать вместо Главной LG",
+            "Открывать этот лаунчер при каждом включении ТВ. При сбоях вернётся стандартный экран LG.",
             Value::Switch(boot_on(&self.luna.root)),
         )];
         let tabs = self
@@ -985,56 +1138,62 @@ impl App {
             .into_iter()
             .enumerate()
             .map(|(i, (key, name, on))| {
-                let plex = self.libs.iter().any(|l| l.plex && l.views.iter().any(|v| v.id == key));
-                let what = match (key.as_str(), plex) {
-                    ("", _) => "Apps and Continue watching. Falls back to Home if no tabs are visible.",
-                    ("tv", _) => "The live TV guide.",
-                    (crate::discovery::TAB, _) => "Recommendations and requests from Seerr.",
-                    (_, true) => "A library on your Plex server.",
-                    _ => "A library on your Jellyfin server.",
+                let kind = self
+                    .libs
+                    .iter()
+                    .find(|l| l.views.iter().any(|v| v.id == key))
+                    .map(|l| l.kind);
+                let what = match (key.as_str(), kind) {
+                    ("", _) => "Приложения и строки «Продолжить просмотр». Главная откроется, если все вкладки скрыты.",
+                    ("tv", _) => "Эфирное и IPTV-телевидение.",
+                    (crate::discovery::TAB, _) => "Рекомендации и запросы из Seerr.",
+                    (_, Some(LibKind::Plex)) => "Библиотека на сервере Plex.",
+                    (_, Some(LibKind::Lampa)) => "Закладки и история из Lampa (CUB).",
+                    _ => "Библиотека на сервере Jellyfin.",
                 };
-                let desc = format!("{what} OK to toggle · Right for options.");
+                let desc = format!("{what} OK — вкл./выкл. · Вправо — опции.");
                 entry(Act::Tab(i), &name, &desc, Value::Switch(on))
             })
             .collect::<Vec<_>>();
         let Some(i) = self.editing else {
-            let info = |i: usize| self.tv_info.as_ref().map_or("Reading…", |info| info[i].as_str());
+            let info = |i: usize| self.tv_info.as_ref().map_or("Чтение…", |info| info[i].as_str());
             let refresh = |signed_in: bool, source| {
                 if !signed_in {
-                    text("Not signed in")
+                    text("Не выполнен вход")
                 } else {
                     Value::Text(
                         library::last_refresh(&self.profile_root, source)
                             .and_then(local_date)
-                            .unwrap_or_else(|| "Not yet recorded".into()),
+                            .unwrap_or_else(|| "Пока не обновлялось".into()),
                     )
                 }
             };
             let diagnostics = vec![
                 entry(
                     Act::None,
-                    "Launcher",
-                    "Installed version of tvlauncher.",
+                    "Лаунчер",
+                    "Установленная версия tvlauncher.",
                     text(env!("CARGO_PKG_VERSION")),
                 ),
-                entry(Act::None, "TV model", "Model reported by webOS.", text(info(0))),
+                entry(Act::None, "Модель ТВ", "Модель по данным webOS.", text(info(0))),
+                entry(Act::None, "Прошивка", "Версия ПО телевизора.", text(info(1))),
                 entry(
                     Act::None,
-                    "Firmware",
-                    "Software version reported by the TV.",
-                    text(info(1)),
-                ),
-                entry(
-                    Act::None,
-                    "Jellyfin libraries",
-                    "Last completed refresh for this profile (TV local time).",
+                    "Библиотеки Jellyfin",
+                    "Последнее обновление для этого профиля (время ТВ).",
                     refresh(self.jf.is_some(), library::JELLYFIN),
                 ),
                 entry(
                     Act::None,
-                    "Plex libraries",
-                    "Last completed refresh for this profile (TV local time).",
+                    "Библиотеки Plex",
+                    "Последнее обновление для этого профиля (время ТВ).",
                     refresh(self.px.is_some(), library::PLEX),
+                ),
+                entry(
+                    Act::None,
+                    "Библиотека Lampa",
+                    "Последнее обновление закладок CUB для этого профиля (время ТВ).",
+                    refresh(self.lmp.is_some(), library::LAMPA),
                 ),
             ];
             return device_sections
@@ -1053,7 +1212,8 @@ impl App {
         let (mut accounts, rows): (Vec<_>, Vec<_>) = jellyfin
             .into_iter()
             .chain(plex)
-            .filter(|e| !kid || !matches!(e.act, Act::JfApp | Act::PlexApp))
+            .chain(lampa)
+            .filter(|e| !kid || !matches!(e.act, Act::JfApp | Act::PlexApp | Act::LampaApp | Act::YtApp))
             .partition(|e| !matches!(e.act, Act::Watching(_)));
         if !kid {
             accounts.extend(self.discovery_entries());
@@ -1066,8 +1226,8 @@ impl App {
         if !kid {
             playback.push(entry(
                 Act::RecapSearch,
-                "YouTube recap search",
-                "If a season has no local recap, let this profile search in the YouTube app.",
+                "Поиск пересказов в YouTube",
+                "Если у сезона нет локального пересказа, искать его в приложении YouTube.",
                 Value::Switch(self.profiles[i].allows_recap_search()),
             ));
         }
@@ -1076,19 +1236,27 @@ impl App {
             let name = crate::lang::name(&self.prefs.lib_lang);
             home.push(entry(
                 Act::LibLang,
-                "Library language",
-                "Uses this profile's linked Seerr account to translate library titles and summaries. Does not change playback.",
-                text(if name.is_empty() { "Server's choice" } else { &name }),
+                "Язык библиотеки",
+                "Перевод названий и описаний через связанный аккаунт Seerr.",
+                text(if name.is_empty() {
+                    "Выбор сервера"
+                } else {
+                    &name
+                }),
             ));
         }
         let mut cats = vec![
-            category("Profile", Icon::Person, self.identity_entries(i)),
-            category("Media accounts", Icon::Server, accounts),
-            category("Home & tabs", Icon::Tabs, home),
-            category("Playback", Icon::Play, playback),
+            category("Профиль", Icon::Person, self.identity_entries(i)),
+            category("Аккаунты медиа", Icon::Server, accounts),
+            category("Главная и вкладки", Icon::Tabs, home),
+            category("Воспроизведение", Icon::Play, playback),
         ];
         if kid {
-            cats.push(category("Allowed apps", Icon::Lock, self.allowed_app_entries(i)));
+            cats.push(category(
+                "Разрешённые приложения",
+                Icon::Lock,
+                self.allowed_app_entries(i),
+            ));
         }
         cats
     }
@@ -1098,13 +1266,13 @@ impl App {
             let profile = &self.profiles[i];
             (
                 profile.name.as_str(),
-                format!("Settings  /  Profiles  /  Editing · {}", profile.role.label()),
+                format!("Настройки  /  Профили  /  {}", profile.role.display_label()),
                 Some(profile.avatar),
             )
         } else if self.device_settings.is_some() {
-            ("This TV", "Settings  /  Applies to this TV".into(), None)
+            ("Этот ТВ", "Настройки  /  Общие для телевизора".into(), None)
         } else {
-            ("Settings", "Choose what to manage".into(), None)
+            ("Настройки", "Выберите раздел".into(), None)
         };
         let focus = match &self.mode {
             Mode::Settings(p) => (p.cat, p.row, p.pane),
@@ -1112,9 +1280,9 @@ impl App {
         };
         let page = Page::new(&self.g, (title, &scope, avatar), self.settings_cats(), focus);
         self.settings_context = if self.editing.is_some() {
-            self.g.text(self.g.f_label, &format!("Editing: {title}"), 0)
+            self.g.text(self.g.f_label, &format!("Профиль: {title}"), 0)
         } else if self.device_settings.is_some() {
-            self.g.text(self.g.f_label, "This TV", 0)
+            self.g.text(self.g.f_label, "Этот ТВ", 0)
         } else {
             None
         };
@@ -1156,7 +1324,7 @@ impl App {
                 let (refresh, res) = jellyfin::spawn(self.profile_root.clone(), cfg.clone(), self.wake);
                 self.jf_pending = refresh.send(()).is_ok();
                 self.jf = Some(Jelly { cfg, refresh, res });
-                self.start_lib(false);
+                self.start_lib(LibKind::Jellyfin);
             }
             Signed::Youtube => {
                 if let Some(cfg) = youtube::Config::load(&self.luna.root) {
@@ -1168,6 +1336,11 @@ impl App {
                     self.start_plex(cfg);
                 }
             }
+            Signed::Lampa => {
+                if let Some(cfg) = lampa::Config::load(&self.profile_root) {
+                    self.start_lampa(cfg, true);
+                }
+            }
         }
         self.close_dialog();
     }
@@ -1176,12 +1349,12 @@ impl App {
         let (refresh, res) = plex::spawn(self.profile_root.clone(), cfg.clone(), self.wake);
         self.px_pending = refresh.send(()).is_ok();
         self.px = Some(Px { cfg, refresh, res });
-        self.start_lib(true);
+        self.start_lib(LibKind::Plex);
     }
 
     fn sign_out_plex(&mut self) {
         self.px = None;
-        self.libs.retain(|l| !l.plex);
+        self.libs.retain(|l| l.kind != LibKind::Plex);
         plex::sign_out(&self.profile_root);
         self.px_pending = false;
         self.rows[PLEX].items.clear();
@@ -1192,8 +1365,33 @@ impl App {
         if let Some(px) = &self.px {
             self.px_pending = px.refresh.send(()).is_ok();
         }
-        for lib in self.libs.iter().filter(|l| l.plex) {
+        for lib in self.libs.iter().filter(|l| l.kind == LibKind::Plex) {
             let _ = lib.refresh.send(false);
+        }
+    }
+
+    fn start_lampa(&mut self, cfg: lampa::Config, force: bool) {
+        let (refresh, res) = lampa::spawn(self.profile_root.clone(), cfg.clone(), self.wake);
+        self.lmp_pending = refresh.send(force).is_ok();
+        self.lmp = Some(Lmp { cfg, refresh, res });
+        self.start_lib(LibKind::Lampa);
+    }
+
+    fn sign_out_lampa(&mut self) {
+        self.lmp = None;
+        self.libs.retain(|l| l.kind != LibKind::Lampa);
+        lampa::sign_out(&self.profile_root);
+        self.lmp_pending = false;
+        self.rows[LAMPA].items.clear();
+        self.refocus(None, self.rows[self.cur_row].col);
+    }
+
+    fn refresh_lampa(&mut self, force: bool) {
+        if let Some(lmp) = &self.lmp {
+            self.lmp_pending = lmp.refresh.send(force).is_ok();
+        }
+        for lib in self.libs.iter().filter(|l| l.kind == LibKind::Lampa) {
+            let _ = lib.refresh.send(force);
         }
     }
 
@@ -1219,23 +1417,29 @@ impl App {
         }
     }
 
-    /// Shows the cached libraries of Jellyfin or Plex at once and asks for new lists when they are old.
-    fn start_lib(&mut self, plex: bool) {
+    /// Shows the cached libraries of Jellyfin, Plex or Lampa at once and asks for new lists when they are old.
+    fn start_lib(&mut self, kind: LibKind) {
         let root = self.profile_root.clone();
-        let (pre, src, (refresh, res)) = match (plex, &self.jf, &self.px) {
-            (false, Some(jf), _) => {
+        let (src, (refresh, res)) = match (kind, &self.jf, &self.px, &self.lmp) {
+            (LibKind::Jellyfin, Some(jf), _, _) => {
                 let (r, cfg) = (root.clone(), jf.cfg.clone());
                 let src = library::Source::Jellyfin(cfg.server.clone());
                 let thread = library::spawn(move |f, s| library::refresh(&r, &cfg, f, s), self.wake);
-                (library::JELLYFIN, src, thread)
+                (src, thread)
             }
-            (true, _, Some(px)) => {
+            (LibKind::Plex, _, Some(px), _) => {
                 let (r, cfg) = (root.clone(), px.cfg.clone());
                 let thread = library::spawn(move |f, s| plex::libraries(&r, &cfg, f, s), self.wake);
-                (library::PLEX, library::Source::None, thread)
+                (library::Source::None, thread)
+            }
+            (LibKind::Lampa, _, _, Some(lmp)) => {
+                let (r, cfg) = (root.clone(), lmp.cfg.clone());
+                let thread = library::spawn(move |f, s| lampa::libraries(&r, &cfg, f, s), self.wake);
+                (library::Source::Lampa, thread)
             }
             _ => return,
         };
+        let pre = kind.pre();
         let (pics, saved) = crate::net::pictures(root.clone(), self.wake);
         let by_name = self.prefs.lib_sort != "added";
         let views = library::cached_views(&root, pre);
@@ -1243,14 +1447,18 @@ impl App {
             .iter()
             .map(|v| {
                 let titles = library::cached_titles(&root, pre, &v.id);
-                let src = if plex { v.src.clone() } else { src.clone() };
+                let src = if kind == LibKind::Plex {
+                    v.src.clone()
+                } else {
+                    src.clone()
+                };
                 (v.id.clone(), library::Page::new(&self.g, pre, src, titles, by_name))
             })
             .collect();
         let _ = refresh.send(false);
-        self.libs.retain(|l| l.plex != plex);
+        self.libs.retain(|l| l.kind != kind);
         self.libs.push(Lib {
-            plex,
+            kind,
             refresh,
             res,
             views,
@@ -1280,7 +1488,7 @@ impl App {
         let src = src
             .or_else(|| old.map(library::Page::source))
             .unwrap_or(library::Source::None);
-        let pre = if lib.plex { library::PLEX } else { library::JELLYFIN };
+        let pre = lib.kind.pre();
         let mut page = library::Page::new(&self.g, pre, src, titles, by_name);
         if let Some(old) = old {
             page.keep(old);
@@ -1312,19 +1520,19 @@ impl App {
 
     /// Opens the focused title's page, or its page in the media app when films do not play in the launcher.
     fn open_title(&mut self) {
-        if !self.builtin_player() {
-            return self.open_in_app();
-        }
         let Some(lib) = self.libs.iter().find(|l| l.pages.contains_key(&self.tab)) else {
             return;
         };
+        if lib.kind == LibKind::Lampa || !self.builtin_player() {
+            return self.open_in_app();
+        }
         let page = &lib.pages[&self.tab];
         let Some(t) = page.title().cloned() else { return };
         let src = page.source();
         let Some(backend) = self.backend(lib, &self.tab, &src) else {
             return self.open_in_app();
         };
-        let pre = if lib.plex { library::PLEX } else { library::JELLYFIN };
+        let pre = lib.kind.pre();
         self.show_detail_page(backend, t, pre, src);
     }
 
@@ -1387,14 +1595,14 @@ impl App {
             l.views
                 .iter()
                 .find(|v| v.id == self.tab)
-                .map(|v| (l.plex, v.server.clone()))
+                .map(|v| (l.kind, v.server.clone()))
         });
         let tab = self.libs.iter_mut().find_map(|l| {
             l.views.iter().find_map(|v| {
                 if !tabs.iter().any(|(key, _)| *key == v.id)
                     || origin
                         .as_ref()
-                        .is_some_and(|(plex, server)| *plex != l.plex || *server != v.server)
+                        .is_some_and(|(kind, server)| *kind != l.kind || *server != v.server)
                 {
                     return None;
                 }
@@ -1417,7 +1625,8 @@ impl App {
             detail::Act::Clip(clip, parent) => self.play_clip(clip, &parent),
             detail::Act::FindRecap if self.allows_recap_search() => {
                 if let Some((page, query)) = self.detail.as_ref().and_then(|d| Some((d, d.recap_search_query()?))) {
-                    self.luna.launch(&youtube::search_item(page.watch_key(), &query));
+                    self.luna
+                        .launch(&youtube::search_item(page.watch_key(), &query, &self.yt_app()));
                 }
             }
             detail::Act::FindRecap => {}
@@ -1480,28 +1689,40 @@ impl App {
             return;
         };
         let Some(t) = lib.pages[&self.tab].title() else { return };
-        if lib.plex {
-            let tile = plex::Tile {
-                server: lib
-                    .views
-                    .iter()
-                    .find(|v| v.id == self.tab)
-                    .map(|v| v.server.clone())
-                    .unwrap_or_default(),
-                rating_key: t.id.clone(),
-                title: t.name.clone(),
-                sub: String::new(),
-                progress: 0.0,
-                card: None,
-                bg: None,
-            };
-            let item = tile.item(&self.plex_app());
-            if !(self.prefs.jf_player && !self.film(&item.key)) {
+        match lib.kind {
+            LibKind::Plex => {
+                let tile = plex::Tile {
+                    server: lib
+                        .views
+                        .iter()
+                        .find(|v| v.id == self.tab)
+                        .map(|v| v.server.clone())
+                        .unwrap_or_default(),
+                    rating_key: t.id.clone(),
+                    title: t.name.clone(),
+                    sub: String::new(),
+                    progress: 0.0,
+                    card: None,
+                    bg: None,
+                };
+                let item = tile.item(&self.plex_app());
+                if !(self.prefs.jf_player && !self.film(&item.key)) {
+                    self.luna.launch(&item);
+                }
+            }
+            LibKind::Lampa => {
+                let card = t.lampa_card.clone().unwrap_or_else(
+                    || serde_json::json!({ "id": t.id, "title": t.name, "method": "movie", "source": "tmdb" }),
+                );
+                let item = lampa::card_item(&self.lampa_app(), &card, &t.id, &t.name);
                 self.luna.launch(&item);
             }
-        } else if let Some(item) = self.jf_item(&t.id, &t.name) {
-            if !(self.prefs.jf_player && !self.film(&t.id.clone())) {
-                self.luna.launch(&item);
+            LibKind::Jellyfin => {
+                if let Some(item) = self.jf_item(&t.id, &t.name) {
+                    if !(self.prefs.jf_player && !self.film(&t.id.clone())) {
+                        self.luna.launch(&item);
+                    }
+                }
             }
         }
     }
@@ -1525,7 +1746,7 @@ impl App {
         }
         let code = crate::player::run_child(self.win, self.wake, &["--film", &spec], &self.profile_root, false);
         if code.is_some_and(|status| status != 0) {
-            self.show_menu("Could not play the clip", vec![(Opt::Close, "OK".into())], 0);
+            self.show_menu("Не удалось воспроизвести ролик", vec![(Opt::Close, "ОК".into())], 0);
         }
     }
 
@@ -1556,7 +1777,7 @@ impl App {
         // What was watched moves up in Continue watching and in the libraries.
         self.refresh_jellyfin();
         self.refresh_plex();
-        for lib in self.libs.iter().filter(|l| !l.plex) {
+        for lib in self.libs.iter().filter(|l| l.kind == LibKind::Jellyfin) {
             let _ = lib.refresh.send(true);
         }
         not_played
@@ -1586,7 +1807,7 @@ impl App {
 
     /// The available tabs in the user's order: (key, name, shown).
     fn all_tabs(&self) -> Vec<(String, String, bool)> {
-        let mut v = vec![(String::new(), "Home".to_string())];
+        let mut v = vec![(String::new(), "Главная".to_string())];
         v.extend(
             self.libs
                 .iter()
@@ -1594,10 +1815,10 @@ impl App {
                 .map(|v| (v.id.clone(), v.name.clone())),
         );
         if self.seerr_linked {
-            v.push((crate::discovery::TAB.into(), "Discover".into()));
+            v.push((crate::discovery::TAB.into(), "Обзор".into()));
         }
         if self.tv.is_some() {
-            v.push(("tv".into(), "Live TV".into()));
+            v.push(("tv".into(), "ТВ".into()));
         }
         for (k, name) in &mut v {
             if let Some(n) = self.prefs.tab_names.get(k) {
@@ -1637,7 +1858,7 @@ impl App {
     }
 
     fn sign_out(&mut self) {
-        self.libs.retain(|l| l.plex);
+        self.libs.retain(|l| l.kind != LibKind::Jellyfin);
         if let Some(jf) = self.jf.take() {
             jellyfin::sign_out(&self.profile_root, &jf.cfg);
         }
@@ -1651,7 +1872,7 @@ impl App {
         if let Some(jf) = &self.jf {
             self.jf_pending = jf.refresh.send(()).is_ok();
         }
-        for lib in self.libs.iter().filter(|l| !l.plex) {
+        for lib in self.libs.iter().filter(|l| l.kind == LibKind::Jellyfin) {
             let _ = lib.refresh.send(false);
         }
     }
@@ -1776,16 +1997,16 @@ impl App {
         self.pool = pool;
         if hidden > 0 {
             let title = if self.show_hidden {
-                "Hide hidden apps".to_string()
+                "Скрыть скрытые".to_string()
             } else {
-                format!("Hidden apps ({hidden})")
+                format!("Скрытые ({hidden})")
             };
             let mut t = Item::new("toggle".into(), "toggle".into(), Kind::Toggle, Some(title));
             t.color = rgb(30, 33, 37);
             t.sub = Some(if self.show_hidden {
-                "Hidden apps are shown dimmed. Press Options on one to put it back on Home.".into()
+                "Скрытые приложения приглушены. Откройте меню, чтобы вернуть на главную.".into()
             } else {
-                "Show the apps you hid from Home.".into()
+                "Показать приложения, скрытые с главной.".into()
             });
             shown.push(t);
         }
@@ -1806,17 +2027,25 @@ impl App {
         self.set_row(PLEX, list.iter().map(|t| t.item(&app)).collect());
     }
 
+    fn apply_lampa(&mut self, list: Vec<LampaTile>) {
+        log(&format!("lampa: {} items", list.len()));
+        let app = self.lampa_app();
+        self.set_row(LAMPA, list.iter().map(|t| t.item(&app)).collect());
+    }
+
     fn load_cached_watching(&mut self, row: usize) {
         match row {
             WATCH if self.jf.is_some() => self.apply_watching(jellyfin::cached(&self.profile_root)),
             PLEX if self.px.is_some() => self.apply_plex(plex::cached(&self.profile_root)),
+            LAMPA if self.lmp.is_some() => self.apply_lampa(lampa::cached(&self.profile_root)),
             _ => {}
         }
     }
 
     fn apply_youtube(&mut self, list: Vec<Tile>) {
         log(&format!("youtube: {} items", list.len()));
-        self.set_row(YOUTUBE, list.iter().map(Tile::item).collect());
+        let app = self.yt_app();
+        self.set_row(YOUTUBE, list.iter().map(|t| t.item(&app)).collect());
     }
 
     /// Replaces a row of videos, keeping what is already drawn for the cards that stay. The first list takes the
@@ -1824,7 +2053,7 @@ impl App {
     fn set_row(&mut self, r: usize, mut items: Vec<Item>) {
         if self.row_off(r) {
             items.clear();
-        } else if matches!(r, WATCH | PLEX) {
+        } else if matches!(r, WATCH | PLEX | LAMPA) {
             let now = unix_secs();
             items.retain(|i| !self.prefs.watching_hidden(&i.key, now));
         }
@@ -1861,6 +2090,7 @@ impl App {
         let key = match r {
             WATCH => "jellyfin",
             PLEX => "plex",
+            LAMPA => "lampa",
             _ => return false,
         };
         self.prefs.rows_off.iter().any(|k| k == key)
@@ -1969,6 +2199,12 @@ impl App {
                 self.apply_youtube(list);
             }
         }
+        while let Some(list) = self.lmp.as_ref().and_then(|l| l.res.try_recv().ok()) {
+            self.lmp_pending = false;
+            if let Some(list) = list {
+                self.apply_lampa(list);
+            }
+        }
         while let Some(got) = self.tv.as_ref().and_then(|t| t.res.try_recv().ok()) {
             match got {
                 Got::Channels(list) => {
@@ -1987,7 +2223,7 @@ impl App {
                 Got::Failed(e) => {
                     self.tv_note = self
                         .g
-                        .text(self.g.f_sub, &format!("The channels could not be loaded: {e}"), 1100);
+                        .text(self.g.f_sub, &format!("Не удалось загрузить каналы: {e}"), 1100);
                 }
                 Got::Done => self.tv_pending = false,
             }
@@ -2020,11 +2256,7 @@ impl App {
                         // The server has just answered: a good time to save its title pages ahead of time.
                         if self.builtin_player() && self.editing.is_none() {
                             if let Some(b) = self.backend(&self.libs[i], &view, &src) {
-                                let pre = if self.libs[i].plex {
-                                    library::PLEX
-                                } else {
-                                    library::JELLYFIN
-                                };
+                                let pre = self.libs[i].kind.pre();
                                 let ids = titles.iter().map(|t| t.id.clone()).collect();
                                 let _ = self.prefetch.send((b, pre, src.clone(), ids));
                             }
@@ -2186,10 +2418,12 @@ impl App {
         }
         self.animating = anim || self.ok_down.is_some();
         if self.hint_options.is_none() {
-            self.hint_options = self.g.text(self.g.f_label, "Hold OK for app options", 0);
-            self.hint_move = self
-                .g
-                .text(self.g.f_label, "Left / Right to move   OK to drop   Back to cancel", 0);
+            self.hint_options = self.g.text(self.g.f_label, "Удерживайте OK для меню", 0);
+            self.hint_move = self.g.text(
+                self.g.f_label,
+                "Стрелки — переместить   OK — готово   Назад — отмена",
+                0,
+            );
         }
         self.translate_focused_title();
         self.draw(focus);
@@ -2774,33 +3008,33 @@ impl App {
         if let Some(t) = self.lib_page().and_then(library::Page::title) {
             let name = t.name.clone();
             let sort = if self.prefs.lib_sort == "added" {
-                (Opt::LibSort("name"), "Sort by name".to_string())
+                (Opt::LibSort("name"), "Сортировать по названию".to_string())
             } else {
-                (Opt::LibSort("added"), "Sort by date added".to_string())
+                (Opt::LibSort("added"), "Сортировать по дате добавления".to_string())
             };
-            return self.show_menu(&name, vec![sort, (Opt::RefreshLib, "Refresh the libraries".into())], 0);
+            return self.show_menu(&name, vec![sort, (Opt::RefreshLib, "Обновить библиотеки".into())], 0);
         }
         if self.on_tv() {
             let Some(tv) = &self.tv else { return };
             let Some(i) = tv.page.channel() else { return };
             let (name, key) = (tv.list[i].name.clone(), tv.list[i].key());
-            let mut list = vec![(Opt::TvDetails, "Programme details".to_string())];
+            let mut list = vec![(Opt::TvDetails, "О передаче".to_string())];
             list.push(if self.prefs.tv_favs.contains(&key) {
-                (Opt::Unfav(key), "Remove from Favourites".to_string())
+                (Opt::Unfav(key), "Убрать из избранного".to_string())
             } else {
-                (Opt::Fav(key), "Add to Favourites".to_string())
+                (Opt::Fav(key), "Добавить в избранное".to_string())
             });
             return self.show_menu(&name, list, 0);
         }
         let Some((r, c)) = self.focused() else { return };
         let it = &self.rows[r].items[c];
-        if matches!(r, WATCH | PLEX) {
+        if matches!(r, WATCH | PLEX | LAMPA) {
             let title = it.title.clone();
             let opts = [
-                (Some(1), "Snooze for 1 day"),
-                (Some(7), "Snooze for 1 week"),
-                (Some(30), "Snooze for 1 month"),
-                (None, "Remove from Continue watching"),
+                (Some(1), "Скрыть на 1 день"),
+                (Some(7), "Скрыть на 1 неделю"),
+                (Some(30), "Скрыть на 1 месяц"),
+                (None, "Убрать из «Продолжить просмотр»"),
             ]
             .into_iter()
             .map(|(days, label)| {
@@ -2820,16 +3054,20 @@ impl App {
             return;
         }
         let list = if it.hidden {
-            vec![(Opt::Show, "Show on Home".to_string())]
+            vec![(Opt::Show, "Показать на главной".to_string())]
         } else {
             let pin = if self.prefs.pinned.contains(&it.key) {
-                (Opt::Unpin, "Unpin".to_string())
+                (Opt::Unpin, "Открепить".to_string())
             } else {
-                (Opt::Pin, "Pin to Home".into())
+                (Opt::Pin, "Закрепить".into())
             };
-            let mut list = vec![(Opt::Move, "Move".into()), pin, (Opt::Hide, "Hide from Home".into())];
+            let mut list = vec![
+                (Opt::Move, "Переместить".into()),
+                pin,
+                (Opt::Hide, "Скрыть с главной".into()),
+            ];
             if it.removable {
-                list.push((Opt::AskUninstall, "Uninstall".into()));
+                list.push((Opt::AskUninstall, "Удалить".into()));
             }
             list
         };
@@ -2886,19 +3124,9 @@ impl App {
         }
         if matches!(act, Act::AudioLang | Act::SubLang | Act::LibLang) {
             let (now, none, title, choice): (_, _, _, fn(&'static str) -> Opt) = match act {
-                Act::AudioLang => (
-                    &self.prefs.audio_lang,
-                    "Server's choice",
-                    "Audio language",
-                    Opt::AudioLang,
-                ),
-                Act::SubLang => (&self.prefs.sub_lang, "Same as audio", "Subtitle language", Opt::SubLang),
-                _ => (
-                    &self.prefs.lib_lang,
-                    "Server's choice",
-                    "Library language",
-                    Opt::LibLang,
-                ),
+                Act::AudioLang => (&self.prefs.audio_lang, "Выбор сервера", "Язык аудио", Opt::AudioLang),
+                Act::SubLang => (&self.prefs.sub_lang, "Как у аудио", "Язык субтитров", Opt::SubLang),
+                _ => (&self.prefs.lib_lang, "Выбор сервера", "Язык библиотеки", Opt::LibLang),
             };
             let mut list = vec![(None, none)];
             list.extend(crate::lang::LANGS.iter().map(|l| (Some(l.1), l.0)));
@@ -2907,7 +3135,7 @@ impl App {
                 .into_iter()
                 .map(|(code, name)| {
                     let code = code.unwrap_or("");
-                    let mark = if code == now { "   (current)" } else { "" };
+                    let mark = if code == now { "   (текущее)" } else { "" };
                     (choice(code), format!("{name}{mark}"))
                 })
                 .collect();
@@ -2921,11 +3149,11 @@ impl App {
                 .map(|(i, m)| {
                     (
                         Opt::DirectMode(m.0),
-                        format!("{}{}", m.1, if i == sel { "   (current)" } else { "" }),
+                        format!("{}{}", m.1, if i == sel { "   (текущее)" } else { "" }),
                     )
                 })
                 .collect();
-            return self.show_menu("Direct Play", list, sel);
+            return self.show_menu("Прямое воспроизведение", list, sel);
         }
         if act == Act::NextEp {
             let sel = NEXT_MODES.iter().position(|m| m.0 == self.prefs.next_ep).unwrap_or(0);
@@ -2939,7 +3167,7 @@ impl App {
                     )
                 })
                 .collect();
-            return self.show_menu("Next episode", list, sel);
+            return self.show_menu("Следующая серия", list, sel);
         }
         if act == Act::Quality {
             let sel = QUALITIES.iter().position(|m| *m == self.prefs.max_mbps).unwrap_or(0);
@@ -2958,7 +3186,7 @@ impl App {
                     )
                 })
                 .collect();
-            return self.show_menu("Streaming quality", list, sel);
+            return self.show_menu("Качество потока", list, sel);
         }
         if act == Act::SubMode {
             let sel = SUB_MODES.iter().position(|m| m.0 == self.prefs.sub_mode).unwrap_or(0);
@@ -2992,7 +3220,11 @@ impl App {
             return self.show_settings();
         }
         if let Act::Watching(r) = act {
-            let key = if r == PLEX { "plex" } else { "jellyfin" };
+            let key = match r {
+                PLEX => "plex",
+                LAMPA => "lampa",
+                _ => "jellyfin",
+            };
             let off = &mut self.prefs.rows_off;
             match off.iter().position(|k| k == key) {
                 Some(i) => drop(off.remove(i)),
@@ -3034,20 +3266,20 @@ impl App {
                 (Opt::AskXtream, "Xtream Codes login".into()),
             ];
             if self.tv.is_some() {
-                list.push((Opt::RefreshTv, "Refresh now".into()));
-                list.push((Opt::RemoveTv, "Remove".into()));
+                list.push((Opt::RefreshTv, "Обновить сейчас".into()));
+                list.push((Opt::RemoveTv, "Удалить".into()));
             }
-            return self.show_menu("Live TV channels", list, 0);
+            return self.show_menu("ТВ-каналы", list, 0);
         }
         if act == Act::TvGuide {
             if self.tv.is_none() {
-                return self.show_menu("Set up the channels first", vec![(Opt::Close, "OK".into())], 0);
+                return self.show_menu("Сначала настройте каналы", vec![(Opt::Close, "ОК".into())], 0);
             }
             let now = self.tv.as_ref().and_then(|t| t.cfg.guide.clone()).unwrap_or_default();
             return self.ask(
                 Ask::Guide,
-                "Guide",
-                "The address of an XMLTV guide (.xml or .xml.gz). Leave it empty to use the one the channels bring.",
+                "Программа (EPG)",
+                "Адрес XMLTV-файла (.xml или .xml.gz). Оставьте пустым, чтобы использовать гид из плейлиста.",
                 "http://example.com/guide.xml",
                 &now,
             );
@@ -3056,8 +3288,8 @@ impl App {
             if let Some(px) = &self.px {
                 let title = format!("Plex: {}", px.cfg.user);
                 let list = vec![
-                    (Opt::RefreshPlex, "Refresh now".to_string()),
-                    (Opt::PlexSignOut, "Sign out".into()),
+                    (Opt::RefreshPlex, "Обновить сейчас".to_string()),
+                    (Opt::PlexSignOut, "Выйти".into()),
                 ];
                 self.show_menu(&title, list, 0);
             } else {
@@ -3088,20 +3320,86 @@ impl App {
         } else if act == Act::Youtube {
             if self.yt.is_some() {
                 let list = vec![
-                    (Opt::RefreshYoutube, "Refresh now".to_string()),
-                    (Opt::YoutubeSignOut, "Sign out".into()),
+                    (Opt::RefreshYoutube, "Обновить сейчас".to_string()),
+                    (Opt::YoutubeSignOut, "Выйти".into()),
                 ];
                 self.show_menu("YouTube", list, 0);
             } else {
                 let l = Login::youtube(&self.g, &self.luna.root, self.wake);
                 self.mode = Mode::Login(Box::new(l));
             }
+        } else if act == Act::YtApp {
+            let current = self.yt_app();
+            let mut list: Vec<(Opt, String)> = self
+                .all_apps()
+                .filter(|i| {
+                    let name = format!("{} {}", i.id, i.title).to_lowercase();
+                    i.id == current || ["youtube", "bolli", "smarttube", "yt"].iter().any(|k| name.contains(k))
+                })
+                .map(|i| {
+                    let mark = if i.id == current { "   (текущее)" } else { "" };
+                    (Opt::UseYtApp(i.id.clone()), format!("{}{mark}", i.title))
+                })
+                .collect();
+            if list.is_empty() {
+                list = self
+                    .all_apps()
+                    .map(|i| (Opt::UseYtApp(i.id.clone()), i.title.clone()))
+                    .collect();
+            }
+            let sel = list
+                .iter()
+                .position(|(o, _)| matches!(o, Opt::UseYtApp(id) if *id == current))
+                .unwrap_or(0);
+            if list.is_empty() {
+                list.push((Opt::Close, "Приложение YouTube не установлено".into()));
+            }
+            self.show_menu("Открывать YouTube в", list, sel);
+        } else if act == Act::Lampa {
+            if let Some(lmp) = &self.lmp {
+                let title = format!("Lampa: {}", lmp.cfg.display_name());
+                let list = vec![
+                    (Opt::RefreshLampa, "Обновить сейчас".to_string()),
+                    (Opt::LampaSignOut, "Выйти".into()),
+                ];
+                self.show_menu(&title, list, 0);
+            } else {
+                let l = Login::lampa(&self.g, &self.profile_root, self.wake);
+                self.mode = Mode::Login(Box::new(l));
+            }
+        } else if act == Act::LampaApp {
+            let current = self.lampa_app();
+            let mut list: Vec<(Opt, String)> = self
+                .all_apps()
+                .filter(|i| {
+                    let name = format!("{} {}", i.id, i.title).to_lowercase();
+                    i.id == current || ["lampa", "lamp"].iter().any(|k| name.contains(k))
+                })
+                .map(|i| {
+                    let mark = if i.id == current { "   (текущее)" } else { "" };
+                    (Opt::UseLampaApp(i.id.clone()), format!("{}{mark}", i.title))
+                })
+                .collect();
+            if list.is_empty() {
+                list = self
+                    .all_apps()
+                    .map(|i| (Opt::UseLampaApp(i.id.clone()), i.title.clone()))
+                    .collect();
+            }
+            let sel = list
+                .iter()
+                .position(|(o, _)| matches!(o, Opt::UseLampaApp(id) if *id == current))
+                .unwrap_or(0);
+            if list.is_empty() {
+                list.push((Opt::Close, "Приложение Lampa не установлено".into()));
+            }
+            self.show_menu("Открывать Lampa в", list, sel);
         } else if act == Act::Jellyfin {
             if let Some(jf) = &self.jf {
                 let title = format!("Jellyfin: {}", jf.cfg.user);
                 let list = vec![
-                    (Opt::RefreshJellyfin, "Refresh now".to_string()),
-                    (Opt::SignOut, "Sign out".into()),
+                    (Opt::RefreshJellyfin, "Обновить сейчас".to_string()),
+                    (Opt::SignOut, "Выйти".into()),
                 ];
                 self.show_menu(&title, list, 0);
             } else {
@@ -3109,27 +3407,36 @@ impl App {
                 self.mode = Mode::Login(Box::new(l));
             }
         } else {
-            // Jellyfin clients: Native Jelly (any build), Moonfin, the official app.
+            // Jellyfin clients: Native Jelly, Litefin, Moonfin, official app (or any app fallback).
             let current = self.jf_app();
             let mut list: Vec<(Opt, String)> = self
                 .all_apps()
                 .filter(|i| {
                     let name = format!("{} {}", i.id, i.title).to_lowercase();
-                    i.id == current || ["jelly", "moonfin", "moonfish"].iter().any(|k| name.contains(k))
+                    i.id == current
+                        || ["jelly", "litefin", "moonfin", "moonfish", "finamp", "swiftfin"]
+                            .iter()
+                            .any(|k| name.contains(k))
                 })
                 .map(|i| {
-                    let mark = if i.id == current { "   (current)" } else { "" };
+                    let mark = if i.id == current { "   (текущее)" } else { "" };
                     (Opt::UseApp(i.id.clone()), format!("{}{mark}", i.title))
                 })
                 .collect();
+            if list.is_empty() {
+                list = self
+                    .all_apps()
+                    .map(|i| (Opt::UseApp(i.id.clone()), i.title.clone()))
+                    .collect();
+            }
             let sel = list
                 .iter()
                 .position(|(o, _)| matches!(o, Opt::UseApp(id) if *id == current))
                 .unwrap_or(0);
             if list.is_empty() {
-                list.push((Opt::Close, "No Jellyfin app is installed".into()));
+                list.push((Opt::Close, "Приложение Jellyfin не установлено".into()));
             }
-            self.show_menu("Open Jellyfin items in", list, sel);
+            self.show_menu("Открывать Jellyfin в", list, sel);
         }
     }
 
@@ -3182,8 +3489,26 @@ impl App {
             Opt::SignOut => return self.sign_out(),
             Opt::RefreshYoutube => return self.refresh_youtube(true),
             Opt::YoutubeSignOut => return self.sign_out_youtube(),
+            Opt::UseYtApp(id) => {
+                self.prefs.yt_app = Some(id.clone());
+                self.prefs.save();
+                for it in &mut self.rows[YOUTUBE].items {
+                    it.id = id.clone();
+                }
+                return;
+            }
             Opt::RefreshPlex => return self.refresh_plex(),
             Opt::PlexSignOut => return self.sign_out_plex(),
+            Opt::RefreshLampa => return self.refresh_lampa(true),
+            Opt::LampaSignOut => return self.sign_out_lampa(),
+            Opt::UseLampaApp(id) => {
+                self.prefs.lampa_app = Some(id.clone());
+                self.prefs.save();
+                for it in &mut self.rows[LAMPA].items {
+                    it.id = id.clone();
+                }
+                return;
+            }
             Opt::UsePlexApp(id) => {
                 self.prefs.plex_app = Some(id.clone());
                 self.prefs.save();
@@ -3207,8 +3532,8 @@ impl App {
                 };
                 return self.ask(
                     Ask::M3u,
-                    "M3U playlist",
-                    "The address of your playlist. It is kept on this TV only.",
+                    "Плейлист M3U",
+                    "Адрес плейлиста. Хранится только на этом телевизоре.",
                     "http://example.com/playlist.m3u",
                     &now,
                 );
@@ -3220,8 +3545,8 @@ impl App {
                 };
                 return self.ask(
                     Ask::XtServer,
-                    "Xtream Codes login (1 of 3)",
-                    "The server's address, with its port.",
+                    "Вход Xtream Codes (1 из 3)",
+                    "Адрес сервера вместе с портом.",
                     "http://example.com:8080",
                     &now,
                 );
@@ -3239,7 +3564,7 @@ impl App {
                 let root = self.profile_root.clone();
                 let views: Vec<(usize, String, &str)> = (self.libs.iter().enumerate())
                     .flat_map(|(i, l)| {
-                        let pre = if l.plex { library::PLEX } else { library::JELLYFIN };
+                        let pre = l.kind.pre();
                         l.views.iter().map(move |v| (i, v.id.clone(), pre))
                     })
                     .collect();
@@ -3297,12 +3622,18 @@ impl App {
             Opt::TabRename(k) => {
                 let own = self.libs.iter().flat_map(|l| &l.views).find(|v| v.id == *k);
                 let own = own.map_or_else(
-                    || if k.is_empty() { "Home".into() } else { "Live TV".into() },
+                    || {
+                        if k.is_empty() {
+                            "Главная".into()
+                        } else {
+                            "ТВ".into()
+                        }
+                    },
                     |v| v.name.clone(),
                 );
                 let now = self.prefs.tab_names.get(k).cloned().unwrap_or_default();
-                let body = format!("Leave it empty to restore the default name: {own}.");
-                return self.ask(Ask::TabName(k.clone()), "Rename tab", &body, &own, &now);
+                let body = format!("Оставьте пустым для имени по умолчанию: {own}.");
+                return self.ask(Ask::TabName(k.clone()), "Переименовать вкладку", &body, &own, &now);
             }
             Opt::TabMove(k, d) => {
                 let mut keys: Vec<String> = self.all_tabs().into_iter().map(|t| t.0).collect();
@@ -3327,7 +3658,7 @@ impl App {
             }
             Opt::AskUninstall => {
                 let title = format!("Uninstall {}?", self.rows[self.cur_row].items[col].title);
-                let list = vec![(Opt::Uninstall, "Uninstall".to_string()), (Opt::Close, "Cancel".into())];
+                let list = vec![(Opt::Uninstall, "Удалить".to_string()), (Opt::Close, "Отмена".into())];
                 return self.show_menu(&title, list, 1);
             }
             Opt::Uninstall => {
@@ -3501,6 +3832,7 @@ impl App {
                     self.refresh_jellyfin();
                     self.refresh_youtube(false);
                     self.refresh_plex();
+                    self.refresh_lampa(false);
                     self.refresh_tv(false);
                     self.loaded_at = now;
                 }
@@ -3801,12 +4133,12 @@ impl App {
         self.remember_settings_focus();
         let tabs = self.all_tabs();
         let Some((key, name, _)) = tabs.get(i) else { return };
-        let mut options = vec![(Opt::TabRename(key.clone()), "Rename".into())];
+        let mut options = vec![(Opt::TabRename(key.clone()), "Переименовать".into())];
         if i > 0 {
-            options.push((Opt::TabMove(key.clone(), -1), "Move left".into()));
+            options.push((Opt::TabMove(key.clone(), -1), "Сдвинуть влево".into()));
         }
         if i + 1 < tabs.len() {
-            options.push((Opt::TabMove(key.clone(), 1), "Move right".into()));
+            options.push((Opt::TabMove(key.clone(), 1), "Сдвинуть вправо".into()));
         }
         self.show_menu(name, options, 0);
     }

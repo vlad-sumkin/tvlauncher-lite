@@ -32,10 +32,8 @@ fn unix_now() -> u64 {
 fn tcp_addr(server: &str) -> Option<(String, u16)> {
     let (rest, default_port) = if let Some(r) = server.strip_prefix("https://") {
         (r, 443)
-    } else if let Some(r) = server.strip_prefix("http://") {
-        (r, 80)
     } else {
-        return None;
+        (server.strip_prefix("http://")?, 80)
     };
     let authority = rest.split('/').next().unwrap_or(rest).trim();
     if authority.is_empty() {

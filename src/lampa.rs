@@ -473,14 +473,21 @@ fn card_title(card: &Value, method: &str) -> String {
     String::new()
 }
 
-fn favorite_label(kind: &str) -> Option<&'static str> {
-    FAVORITE_CATEGORIES.iter().find(|(k, _)| *k == kind).map(|(_, v)| *v)
+fn favorite_shelf_label(kind: &str) -> Option<String> {
+    let trimmed = kind.trim();
+    if trimmed.is_empty() || trimmed == "history" {
+        return None;
+    }
+    if let Some((_, label)) = FAVORITE_CATEGORIES.iter().find(|(k, _)| *k == trimmed) {
+        return Some((*label).to_string());
+    }
+    Some(trimmed.to_string())
 }
 
 fn bookmark_genre(kind: &str) -> Option<&'static str> {
     match kind {
         "history" => Some("История"),
-        _ => favorite_label(kind),
+        _ => FAVORITE_CATEGORIES.iter().find(|(k, _)| *k == kind).map(|(_, v)| *v),
     }
 }
 
@@ -763,7 +770,7 @@ fn build_library(bookmarks: &[ParsedBookmark]) -> Vec<Title> {
     let mut order: Vec<String> = vec![];
     let mut by_key: HashMap<String, (ParsedBookmark, Vec<String>, bool, bool)> = HashMap::new();
     for b in bookmarks {
-        let Some(label) = favorite_label(&b.kind) else {
+        let Some(label) = favorite_shelf_label(&b.kind) else {
             continue;
         };
         let key = format!("{}:{}", b.method, b.id);
@@ -774,8 +781,8 @@ fn build_library(bookmarks: &[ParsedBookmark]) -> Vec<Title> {
         if b.time > entry.0.time {
             entry.0.time = b.time;
         }
-        if !entry.1.iter().any(|x| x == label) {
-            entry.1.push(label.into());
+        if !entry.1.iter().any(|x| x == &label) {
+            entry.1.push(label);
         }
         if b.kind == "viewed" {
             entry.2 = true;
@@ -788,11 +795,14 @@ fn build_library(bookmarks: &[ParsedBookmark]) -> Vec<Title> {
         .into_iter()
         .filter_map(|k| by_key.remove(&k))
         .map(|(b, mut genres, played, watching)| {
-            genres.sort_by_key(|g| {
-                FAVORITE_CATEGORIES
-                    .iter()
-                    .position(|(_, label)| label == g)
-                    .unwrap_or(usize::MAX)
+            genres.sort_by(|a, b| {
+                let pos = |g: &str| {
+                    FAVORITE_CATEGORIES
+                        .iter()
+                        .position(|(_, label)| *label == g)
+                        .unwrap_or(usize::MAX)
+                };
+                pos(a).cmp(&pos(b)).then_with(|| a.cmp(b))
             });
             let year = b.card["release_date"]
                 .as_str()
@@ -1304,6 +1314,25 @@ mod tests {
         let tv = titles.iter().find(|t| t.id == "tv:200").unwrap();
         assert_eq!(tv.key.as_deref(), Some("tmdbtv200"));
         assert_eq!(tv.lampa_card.as_ref().unwrap()["method"], "tv");
+    }
+
+    #[test]
+    fn library_includes_custom_cub_folders_and_excludes_history() {
+        let dump = json!({
+            "bookmarks": [
+                { "type": "history", "time": 300, "data": { "id": 1, "title": "Только история" } },
+                { "type": "Сериалы", "time": 250, "data": { "id": 2, "name": "Тестовый сериал" } },
+                { "type": "Фильмы", "time": 200, "data": { "id": 3, "title": "Тестовый фильм" } },
+                { "type": "book", "time": 260, "data": { "id": 2, "name": "Тестовый сериал" } },
+                { "type": " ", "time": 100, "data": { "id": 4, "title": "Пустая папка" } }
+            ]
+        });
+        let lib = build_library(&parse_bookmarks(&dump));
+        assert_eq!(lib.len(), 2);
+        let series = lib.iter().find(|t| t.id == "tv:2").unwrap();
+        assert_eq!(series.genres(), &["Закладки".to_string(), "Сериалы".to_string()]);
+        let movie = lib.iter().find(|t| t.id == "movie:3").unwrap();
+        assert_eq!(movie.genres(), &["Фильмы".to_string()]);
     }
 
     #[test]

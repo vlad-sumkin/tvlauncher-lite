@@ -68,6 +68,8 @@ fn main() -> ExitCode {
     }
     unsafe { SDL_LogSetOutputFunction(log_line, std::ptr::null_mut()) };
     log(&format!("tvlauncher start: {}", args.get(1).map_or("", String::as_str)));
+    // The app manager preloads Home hidden in the background (after a boot, say). A window now would cover the input the TV
+    // started on; a real launch kills this process and starts a new one.
     if on_tv && args.get(1).is_some_and(|a| a.contains("\"reason\":\"preload\"")) {
         log("preload: no window until the app manager launches Home for real");
         loop {
@@ -141,7 +143,7 @@ fn main() -> ExitCode {
         if relaunched {
             app.relaunch();
         }
-        if had_events || relaunched || app.animating || app.needs_redraw() {
+        if !app.suspended() && (had_events || relaunched || app.animating || app.needs_redraw()) {
             let now = unsafe { SDL_GetTicks() };
             app.frame((now.wrapping_sub(last) as f32 / 1000.0).min(0.1));
             last = now;

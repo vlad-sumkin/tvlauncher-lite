@@ -15,6 +15,53 @@ const TMDB_MIRRORS: [&str; 3] = [
 ];
 const MAX_SHARED_POSTERS: usize = 120;
 const MAX_SHARED_BACKDROPS: usize = 24;
+const BATCH_MAX: usize = 4;
+
+fn is_image_cache_file(name: &str) -> bool {
+    name.ends_with(".img") || name.ends_with(".img.tmp")
+}
+
+/// Total size in bytes of cached images (`.img` and `.img.tmp`) on disk.
+pub fn cache_size_bytes(root: &str) -> u64 {
+    std::fs::read_dir(format!("{root}{DIR}/cache"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| is_image_cache_file(&e.file_name().to_string_lossy()))
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum()
+}
+
+pub fn format_bytes(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} Б")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} КБ", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} МБ", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+/// Removes all cached images (`.img` and `.img.tmp`) while keeping JSON lists and auth files intact.
+pub fn clear_image_cache(root: &str) -> u64 {
+    let mut freed = 0u64;
+    for e in std::fs::read_dir(format!("{root}{DIR}/cache"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        if !is_image_cache_file(&e.file_name().to_string_lossy()) {
+            continue;
+        }
+        let len = e.metadata().ok().filter(|m| m.is_file()).map_or(0, |m| m.len());
+        if std::fs::remove_file(e.path()).is_ok() {
+            freed += len;
+        }
+    }
+    freed
+}
 
 pub struct Reply {
     pub status: u16,
@@ -51,6 +98,10 @@ pub fn prune_shared_cache(root: &str) {
     }
 }
 
+fn url_host(url: &str) -> &str {
+    url.split('/').nth(2).unwrap_or_default()
+}
+
 fn fetch_picture(url: &str, dead: &mut Vec<String>) -> Option<Vec<u8>> {
     let candidates: Vec<String> = match url.strip_prefix(TMDB_PRIMARY) {
         Some(rest) => TMDB_MIRRORS.iter().map(|m| format!("{m}{rest}")).collect(),
@@ -58,7 +109,7 @@ fn fetch_picture(url: &str, dead: &mut Vec<String>) -> Option<Vec<u8>> {
     };
     let mut any_http_reply = false;
     for cand in candidates {
-        let host = cand.split('/').nth(2).unwrap_or_default().to_string();
+        let host = url_host(&cand).to_string();
         if dead.contains(&host) {
             continue;
         }
@@ -75,10 +126,22 @@ fn fetch_picture(url: &str, dead: &mut Vec<String>) -> Option<Vec<u8>> {
     }
 }
 
+fn save_and_notify(root: &str, path: String, res_tx: &Sender<String>, wake: u32, saved_count: &mut usize) -> bool {
+    *saved_count += 1;
+    if saved_count.is_multiple_of(16) {
+        prune_shared_cache(root);
+    }
+    if res_tx.send(path).is_err() {
+        return false;
+    }
+    unsafe { crate::sdl::SDL_PushEvent(&mut Event::new(wake)) };
+    true
+}
+
 /// Starts a picture thread: send it the pictures a page shows, as (address, path under `root`) pairs; only the
 /// latest list is worked on. Each picture saved comes back as its path, followed by `wake`. A picture the server
 /// refuses is saved empty so it is not asked for again; a server that does not answer is skipped until the
-/// next list.
+/// next list. Same-host HTTPS requests are batched (up to 4) through a single `curl -K -` keep-alive invocation.
 pub fn pictures(root: String, wake: u32) -> (Sender<Vec<(String, String)>>, Receiver<String>) {
     let (req_tx, req_rx) = channel::<Vec<(String, String)>>();
     let (res_tx, res_rx) = channel();
@@ -105,6 +168,73 @@ pub fn pictures(root: String, wake: u32) -> (Sender<Vec<(String, String)>>, Rece
             if std::path::Path::new(&full).exists() {
                 continue;
             }
+            let host = url_host(&url).to_string();
+            let mut batch = vec![(url, path)];
+            if batch[0].0.starts_with("https://") && !dead.contains(&host) {
+                let mut rest = Vec::new();
+                while batch.len() < BATCH_MAX {
+                    let Some((u, p)) = todo.pop() else { break };
+                    let p_full = format!("{root}{p}");
+                    if std::path::Path::new(&p_full).exists() {
+                        continue;
+                    }
+                    if u.starts_with("https://") && url_host(&u) == host && !batch.iter().any(|(_, bp)| bp == &p) {
+                        batch.push((u, p));
+                    } else {
+                        rest.push((u, p));
+                    }
+                }
+                for item in rest.into_iter().rev() {
+                    todo.push(item);
+                }
+            }
+            if batch.len() >= 2 {
+                let tmps: Vec<(String, String)> = batch
+                    .iter()
+                    .map(|(_, p)| {
+                        let full = format!("{root}{p}");
+                        if let Some(dir) = std::path::Path::new(&full).parent() {
+                            let _ = std::fs::create_dir_all(dir);
+                        }
+                        let tmp = format!("{full}.tmp");
+                        (full, tmp)
+                    })
+                    .collect();
+                let specs: Vec<(&str, &str)> = batch
+                    .iter()
+                    .zip(&tmps)
+                    .map(|((u, _), (_, tmp))| (u.as_str(), tmp.as_str()))
+                    .collect();
+                let statuses = curl_batch(&specs, 10);
+                for (((u, p), (full, tmp)), status) in batch.into_iter().zip(tmps).zip(statuses) {
+                    let non_empty = std::fs::metadata(&tmp).ok().is_some_and(|m| m.len() > 0);
+                    if matches!(status, Some(200..=399)) && non_empty {
+                        if std::fs::rename(&tmp, &full).is_ok()
+                            && !save_and_notify(&root, p, &res_tx, wake, &mut saved_count)
+                        {
+                            return;
+                        }
+                        continue;
+                    }
+                    let _ = std::fs::remove_file(&tmp);
+                    if matches!(status, Some(400..=599)) && !u.starts_with(TMDB_PRIMARY) {
+                        let _ = std::fs::write(&full, b"");
+                        continue;
+                    }
+                    if let Some(bytes) = fetch_picture(&u, &mut dead) {
+                        if bytes.is_empty() {
+                            let _ = std::fs::write(&full, b"");
+                        } else if std::fs::write(&full, &bytes).is_ok()
+                            && !save_and_notify(&root, p, &res_tx, wake, &mut saved_count)
+                        {
+                            return;
+                        }
+                    }
+                }
+                continue;
+            }
+            let (url, path) = batch.pop().unwrap();
+            let full = format!("{root}{path}");
             let Some(bytes) = fetch_picture(&url, &mut dead) else {
                 continue;
             };
@@ -115,15 +245,8 @@ pub fn pictures(root: String, wake: u32) -> (Sender<Vec<(String, String)>>, Rece
             if let Some(dir) = std::path::Path::new(&full).parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            if std::fs::write(&full, &bytes).is_ok() {
-                saved_count += 1;
-                if saved_count.is_multiple_of(16) {
-                    prune_shared_cache(&root);
-                }
-                if res_tx.send(path).is_err() {
-                    return;
-                }
-                unsafe { crate::sdl::SDL_PushEvent(&mut Event::new(wake)) };
+            if std::fs::write(&full, &bytes).is_ok() && !save_and_notify(&root, path, &res_tx, wake, &mut saved_count) {
+                return;
             }
         }
     });
@@ -154,6 +277,52 @@ fn curl_config(url: &str, ua: &str, headers: &[(&str, String)], body: Option<&st
         c.push_str(&format!("data-binary = {}\n", quote(b)));
     }
     c
+}
+
+fn batch_config(items: &[(&str, &str)], timeout: u64) -> String {
+    let mut c = String::new();
+    let connect = timeout.min(10);
+    for (i, (url, out_path)) in items.iter().enumerate() {
+        if i > 0 {
+            c.push_str("next\n");
+        }
+        c.push_str(&format!(
+            "url = {}\noutput = {}\nsilent\nshow-error\nlocation\nconnect-timeout = {connect}\nmax-time = {timeout}\nuser-agent = \"tvlauncher\"\nwrite-out = \"%{{http_code}}\\n\"\n",
+            quote(url),
+            quote(out_path)
+        ));
+    }
+    c
+}
+
+/// Fetches multiple URLs in one `curl -K -` invocation (`next` + `output`), compatible with curl 7.61.0
+/// keep-alive / HTTP/2 without requiring `--parallel`.
+fn curl_batch(items: &[(&str, &str)], timeout: u64) -> Vec<Option<u16>> {
+    let config = batch_config(items, timeout);
+    let mut child = match Command::new(curl_bin())
+        .args(["-K", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(_) => return vec![None; items.len()],
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(config.as_bytes());
+    }
+    let out = match child.wait_with_output() {
+        Ok(o) => o,
+        Err(_) => return vec![None; items.len()],
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut codes: Vec<Option<u16>> = text
+        .lines()
+        .map(|l| l.trim().parse::<u16>().ok().filter(|&c| c > 0))
+        .collect();
+    codes.resize(items.len(), None);
+    codes
 }
 
 fn curl_bin() -> &'static str {
@@ -304,6 +473,64 @@ mod tests {
         assert!(!names.contains(&"t-p-0.img".into()));
         assert!(names.contains(&"lampa-b-1.img".into()));
         assert!(names.contains(&"lmp-lampa.json".into()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cache_size_format_and_clear_keeps_json() {
+        let dir = std::env::temp_dir().join(format!("tvl-clear-{}", std::process::id()));
+        let root = dir.to_str().unwrap();
+        let cache = format!("{root}{DIR}/cache");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(format!("{cache}/a.img"), vec![1u8; 512]).unwrap();
+        std::fs::write(format!("{cache}/b.img.tmp"), vec![2u8; 512]).unwrap();
+        std::fs::write(format!("{cache}/apps.json"), b"[]").unwrap();
+        assert_eq!(cache_size_bytes(root), 1024);
+        assert_eq!(format_bytes(512), "512 Б");
+        assert_eq!(format_bytes(2048), "2.0 КБ");
+        assert_eq!(format_bytes(2 * 1024 * 1024), "2.0 МБ");
+        let freed = clear_image_cache(root);
+        assert_eq!(freed, 1024);
+        assert_eq!(cache_size_bytes(root), 0);
+        assert!(std::path::Path::new(&format!("{cache}/apps.json")).exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn curl_batch_fetches_multiple_urls_and_reports_statuses() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let t = std::thread::spawn(move || {
+            for _ in 0..3 {
+                let (mut s, _) = l.accept().unwrap();
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let resp = if req.starts_with("GET /ok1 ") {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\none"
+                } else if req.starts_with("GET /miss ") {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnope"
+                } else {
+                    "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\ntwo"
+                };
+                s.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("tvl-batch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f1 = dir.join("1.img").to_string_lossy().into_owned();
+        let f2 = dir.join("2.img").to_string_lossy().into_owned();
+        let f3 = dir.join("3.img").to_string_lossy().into_owned();
+        let u1 = format!("http://127.0.0.1:{port}/ok1");
+        let u2 = format!("http://127.0.0.1:{port}/miss");
+        let u3 = format!("http://127.0.0.1:{port}/ok2");
+        let statuses = curl_batch(&[(&u1, &f1), (&u2, &f2), (&u3, &f3)], 5);
+        t.join().unwrap();
+        assert_eq!(statuses, [Some(200), Some(404), Some(200)]);
+        assert_eq!(std::fs::read(&f1).unwrap(), b"one");
+        assert_eq!(std::fs::read(&f3).unwrap(), b"two");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

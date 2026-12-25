@@ -223,6 +223,7 @@ pub struct App {
     ok_down: Option<u32>,
     cog_f: f32,
     next_snooze: Option<u64>,
+    suspended: bool,
 }
 
 impl App {
@@ -298,6 +299,7 @@ impl App {
             ok_down: None,
             cog_f: 0.0,
             next_snooze,
+            suspended: false,
         };
         if let Some(jf) = &app.jf {
             let jf_app = app.jf_app();
@@ -332,10 +334,14 @@ impl App {
             app.start_youtube(cfg, false);
         }
         if app.luna.root.is_empty() {
-            app.luna_rx = Some(data::fetch_launch_lists(app.luna.clone()));
+            if let Some(lists) = data::cached_launch_lists(&app.luna.root) {
+                app.apply_launch_lists(lists);
+            } else {
+                app.refocus(None, 0);
+                app.settle();
+            }
+            app.luna_rx = Some(data::fetch_launch_lists(app.luna.clone(), app.wake));
             app.loaded_at = unsafe { SDL_GetTicks() };
-            app.refocus(None, 0);
-            app.settle();
         } else {
             app.load();
         }
@@ -344,7 +350,14 @@ impl App {
         app
     }
 
+    pub fn suspended(&self) -> bool {
+        self.suspended
+    }
+
     pub fn idle_timeout_ms(&self) -> i32 {
+        if self.suspended {
+            return 60_000;
+        }
         if self.ok_down.is_some() {
             return 50;
         }
@@ -371,6 +384,9 @@ impl App {
     }
 
     pub fn needs_redraw(&self) -> bool {
+        if self.suspended {
+            return false;
+        }
         if self.ok_down.is_some() {
             return true;
         }
@@ -626,6 +642,12 @@ impl App {
                 "Лаунчер",
                 "Облегчённая сборка tvlauncher Lite.",
                 text(&format!("{} Lite", env!("CARGO_PKG_VERSION"))),
+            ),
+            entry(
+                Act::ClearCache,
+                "Очистить кэш изображений",
+                "Удалить сохранённые постеры и фоны (аккаунты и настройки сохранятся). OK — очистить.",
+                text(&crate::net::format_bytes(crate::net::cache_size_bytes(&self.luna.root))),
             ),
             entry(Act::None, "Модель ТВ", "Модель по данным webOS.", text(info(0))),
             entry(Act::None, "Прошивка", "Версия ПО телевизора.", text(info(1))),
@@ -976,14 +998,73 @@ impl App {
         }
     }
 
+    fn refresh_launch_lists(&mut self) {
+        if self.luna.root.is_empty() {
+            if self.luna_rx.is_none() {
+                self.luna_rx = Some(data::fetch_launch_lists(self.luna.clone(), self.wake));
+            }
+        } else {
+            self.load();
+        }
+    }
+
+    fn release_background_vram(&mut self) {
+        if !self.luna.root.is_empty() {
+            return;
+        }
+        self.bg = [None, None];
+        self.bg_a = [0.0; 2];
+        self.bg_path = None;
+        self.bg_gen += 1;
+        self.bg_pending = false;
+        self.home_hero = None;
+        for p in self.libs.iter_mut().flat_map(|l| l.pages.values_mut()) {
+            p.sleep();
+        }
+        if let Some(s) = &mut self.search {
+            s.invalidate();
+        }
+    }
+
     fn load(&mut self) {
         self.apply_launch_lists(data::launch_lists(&self.luna));
     }
 
-    fn apply_launch_lists(&mut self, (apps, inputs): (Vec<Item>, Vec<Item>)) {
+    fn apply_launch_lists(&mut self, (mut apps, mut inputs): (Vec<Item>, Vec<Item>)) {
+        let focused_key = self.focused_key();
+        let mut old_apps = std::mem::take(&mut self.rows[APPS].items);
+        old_apps.append(&mut self.rows[PINNED].items);
+        old_apps.append(&mut self.pool);
+        for it in &mut apps {
+            if let Some(o) = old_apps.iter_mut().find(|o| o.key == it.key) {
+                it.focus = o.focus;
+                if o.icons == it.icons {
+                    (it.icon, it.icon_src, it.icon_tried) = (o.icon.take(), o.icon_src.take(), o.icon_tried);
+                }
+                if o.title == it.title {
+                    (it.label, it.hero) = (o.label.take(), o.hero.take());
+                }
+                if o.sub == it.sub {
+                    it.hero_sub = o.hero_sub.take();
+                }
+            }
+        }
+        let mut old_inputs = std::mem::take(&mut self.rows[INPUTS].items);
+        for it in &mut inputs {
+            if let Some(o) = old_inputs.iter_mut().find(|o| o.key == it.key) {
+                it.focus = o.focus;
+                if o.icons == it.icons {
+                    (it.icon, it.icon_src, it.icon_tried) = (o.icon.take(), o.icon_src.take(), o.icon_tried);
+                }
+                if o.title == it.title {
+                    (it.label, it.hero) = (o.label.take(), o.hero.take());
+                }
+                if o.sub == it.sub {
+                    it.hero_sub = o.hero_sub.take();
+                }
+            }
+        }
         self.rows[APPS].items = apps;
-        self.rows[PINNED].items.clear();
-        self.pool.clear();
         self.rebuild_apps();
         self.rows[INPUTS].items = inputs;
 
@@ -1003,14 +1084,15 @@ impl App {
             it.id = yt_app.clone();
         }
 
-        self.hero_key = None;
         if !self.touched {
+            self.hero_key = None;
             for r in &mut self.rows {
                 r.col = 0;
             }
             self.cur_row = self.first_row();
+            self.settle();
         } else {
-            self.refocus(None, self.rows[self.cur_row].col);
+            self.refocus(focused_key, self.rows[self.cur_row].col);
             for r in &mut self.rows {
                 r.col = r.col.min(r.items.len().saturating_sub(1));
             }
@@ -1020,7 +1102,6 @@ impl App {
                 self.cur_row
             };
         }
-        self.settle();
         self.loaded_at = unsafe { SDL_GetTicks() };
         log(&format!(
             "{} watching, {} lampa, {} youtube, {} apps, {} inputs",
@@ -1199,7 +1280,7 @@ impl App {
         }
         if self.rm_rx.as_ref().is_some_and(|rx| rx.try_recv().is_ok()) {
             self.rm_rx = None;
-            self.load();
+            self.refresh_launch_lists();
         }
         if let Some(Ok(info)) = self.tv_info_rx.as_ref().map(Receiver::try_recv) {
             self.tv_info = Some(info);
@@ -1874,6 +1955,38 @@ impl App {
         self.remember_settings_focus();
         match act {
             Act::None => (),
+            Act::ClearCache => {
+                let freed = crate::net::clear_image_cache(&self.luna.root);
+                log(&format!("cache cleared: {}", crate::net::format_bytes(freed)));
+                self.bg = [None, None];
+                self.bg_a = [0.0; 2];
+                self.bg_path = None;
+                self.bg_gen += 1;
+                self.bg_pending = false;
+                self.home_bg = None;
+                self.home_hero = None;
+                for r in [WATCH, LAMPA, YOUTUBE] {
+                    for it in &mut self.rows[r].items {
+                        it.icon = None;
+                        it.icon_tried = false;
+                    }
+                }
+                for lib in &mut self.libs {
+                    lib.asked.clear();
+                    lib.asked_tab.clear();
+                    lib.pending_key = None;
+                    for p in lib.pages.values_mut() {
+                        p.sleep();
+                    }
+                }
+                if let Some(s) = &mut self.search {
+                    s.invalidate();
+                }
+                self.refresh_jellyfin();
+                self.refresh_lampa_home(true);
+                self.refresh_youtube(true);
+                self.show_settings();
+            }
             Act::Boot => {
                 set_boot(&self.luna.root, !boot_on(&self.luna.root));
                 self.show_settings()
@@ -2070,7 +2183,10 @@ impl App {
                 self.rows[*row].items.retain(|i| i.key != *target);
                 return self.refocus((key != *target).then_some(key), col);
             }
-            Opt::RefreshJellyfin => return self.refresh_jellyfin(),
+            Opt::RefreshJellyfin => {
+                jellyfin::clear_offline();
+                return self.refresh_jellyfin();
+            }
             Opt::SignOut => return self.sign_out(),
             Opt::RefreshYoutube => return self.refresh_youtube(true),
             Opt::YoutubeSignOut => return self.sign_out_youtube(),
@@ -2121,6 +2237,7 @@ impl App {
                 return;
             }
             Opt::RefreshLib => {
+                jellyfin::clear_offline();
                 for lib in &self.libs {
                     let _ = lib.refresh.send(true);
                 }
@@ -2233,28 +2350,41 @@ impl App {
                 self.ok_up();
             }
             KEYDOWN => {
+                self.suspended = false;
                 self.bg_slow = false;
                 let (sym, wcode) = (e.key_sym(), e.key_wcode());
                 log(&format!("key sym={sym} wcode={wcode}"));
                 return self.key(sym, wcode, e.key_repeat());
             }
-            MOUSEBUTTONDOWN if e.0[16] == BUTTON_LEFT => return self.key(K_RETURN, 0, false),
+            MOUSEBUTTONDOWN if e.0[16] == BUTTON_LEFT => {
+                self.suspended = false;
+                return self.key(K_RETURN, 0, false);
+            }
             MOUSEBUTTONUP if e.0[16] == BUTTON_LEFT => {
                 self.bg_slow = false;
                 self.ok_up();
             }
             WINDOWEVENT => {
-                let now = unsafe { SDL_GetTicks() };
-                if e.0[12] == WINDOWEVENT_FOCUS_GAINED && now.wrapping_sub(self.loaded_at) > 3000 {
-                    self.load();
-                    self.pick_home_bg(true);
-                    self.refresh_jellyfin();
-                    self.refresh_youtube(false);
-                    self.refresh_lampa_home(true);
-                    for lib in self.libs.iter().filter(|l| l.kind == LibKind::Lampa) {
-                        let _ = lib.refresh.send(false);
+                let kind = e.0[12];
+                if matches!(kind, WINDOWEVENT_HIDDEN | WINDOWEVENT_FOCUS_LOST) && self.luna.root.is_empty() {
+                    self.suspended = true;
+                    self.animating = false;
+                    self.release_background_vram();
+                } else if kind == WINDOWEVENT_FOCUS_GAINED {
+                    self.suspended = false;
+                    self.bg_slow = false;
+                    let now = unsafe { SDL_GetTicks() };
+                    if now.wrapping_sub(self.loaded_at) > 3000 {
+                        self.refresh_launch_lists();
+                        self.pick_home_bg(true);
+                        self.refresh_jellyfin();
+                        self.refresh_youtube(false);
+                        self.refresh_lampa_home(true);
+                        for lib in self.libs.iter().filter(|l| l.kind == LibKind::Lampa) {
+                            let _ = lib.refresh.send(false);
+                        }
+                        self.loaded_at = now;
                     }
-                    self.loaded_at = now;
                 }
             }
             _ => {}
@@ -2424,6 +2554,7 @@ impl App {
             SDL_ShowWindow(self.win);
             SDL_RaiseWindow(self.win);
         }
+        self.suspended = false;
         self.mode = Mode::Browse;
         self.in_settings = false;
         self.ok_down = None;
@@ -2432,13 +2563,14 @@ impl App {
         self.search_f = false;
         self.search = None;
         self.tab = self.landing_tab();
-        self.load();
+        self.refresh_launch_lists();
         for r in &mut self.rows {
             r.col = 0;
         }
         self.cur_row = self.first_row();
         self.settle();
         self.bg_slow = false;
+        self.loaded_at = unsafe { SDL_GetTicks() };
         self.pick_home_bg(true);
         self.refresh_jellyfin();
         self.refresh_youtube(false);

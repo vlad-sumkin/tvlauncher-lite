@@ -325,22 +325,65 @@ pub fn lists_from_bytes(apps: &[u8], inputs: &[u8]) -> (Vec<Item>, Vec<Item>) {
 }
 
 /// Starts fetching apps and inputs on a thread; the bytes are parsed when they arrive.
-pub fn fetch_launch_lists(luna: Luna) -> std::sync::mpsc::Receiver<(Vec<u8>, Vec<u8>)> {
+pub fn fetch_launch_lists(luna: Luna, wake: u32) -> std::sync::mpsc::Receiver<(Vec<u8>, Vec<u8>)> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        if luna.root.is_empty() {
+        let (apps, inputs) = if luna.root.is_empty() {
             let luna2 = luna.clone();
-            let (apps, inputs) = std::thread::scope(|s| {
-                let t1 = s.spawn(move || luna.fetch(APPS_URI));
-                let t2 = s.spawn(move || luna2.fetch(INPUTS_URI));
+            let pair = std::thread::scope(|s| {
+                let t1 = s.spawn(|| luna.fetch(APPS_URI));
+                let t2 = s.spawn(|| luna2.fetch(INPUTS_URI));
                 (t1.join().unwrap_or_default(), t2.join().unwrap_or_default())
             });
-            let _ = tx.send((apps, inputs));
+            save_launch_cache(&luna.root, &pair.0, &pair.1);
+            pair
         } else {
-            let _ = tx.send((luna.fetch(APPS_URI), luna.fetch(INPUTS_URI)));
-        }
+            (luna.fetch(APPS_URI), luna.fetch(INPUTS_URI))
+        };
+        let _ = tx.send((apps, inputs));
+        unsafe { crate::sdl::SDL_PushEvent(&mut crate::sdl::Event::new(wake)) };
     });
     rx
+}
+
+fn launch_cache_path(root: &str, name: &str) -> String {
+    format!("{root}{DIR}/cache/{name}.json")
+}
+
+/// Loads cached apps and inputs from disk for an instant first frame on cold start.
+pub fn cached_launch_lists(root: &str) -> Option<(Vec<Item>, Vec<Item>)> {
+    let apps = std::fs::read(launch_cache_path(root, "apps")).unwrap_or_default();
+    let inputs = std::fs::read(launch_cache_path(root, "inputs")).unwrap_or_default();
+    let (a, i) = lists_from_bytes(&apps, &inputs);
+    (!a.is_empty() || !i.is_empty()).then_some((a, i))
+}
+
+fn write_atomic(path: &str, bytes: &[u8]) {
+    let tmp = format!("{path}.tmp");
+    if std::fs::write(&tmp, bytes).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
+fn save_launch_cache(root: &str, apps: &[u8], inputs: &[u8]) {
+    let dir = format!("{root}{DIR}/cache");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    if serde_json::from_slice::<Value>(apps)
+        .ok()
+        .and_then(|v| v["launchPoints"].as_array().map(|a| !a.is_empty()))
+        .unwrap_or(false)
+    {
+        write_atomic(&launch_cache_path(root, "apps"), apps);
+    }
+    if serde_json::from_slice::<Value>(inputs)
+        .ok()
+        .and_then(|v| v["devices"].as_array().map(|a| !a.is_empty()))
+        .unwrap_or(false)
+    {
+        write_atomic(&launch_cache_path(root, "inputs"), inputs);
+    }
 }
 
 fn apps_from_bytes(out: &[u8]) -> Vec<Item> {
@@ -541,5 +584,26 @@ mod tests {
         assert!(!prefs.watching_hidden("lampa:movie:5", 30));
         assert!(prefs.watching_hidden("jf:removed", 30));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn launch_lists_cache_round_trip_and_ignores_empty_replies() {
+        let dir = std::env::temp_dir().join(format!("tvlauncher-launch-cache-{}", std::process::id()));
+        let root = dir.to_str().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(cached_launch_lists(root).is_none());
+        let apps = br#"{"launchPoints":[{"id":"org.bolli.youtube","title":"YouTube"}]}"#;
+        let inputs = br#"{"devices":[{"appId":"com.webos.app.hdmi1","label":"HDMI 1","port":1,"connected":true}]}"#;
+        save_launch_cache(root, apps, inputs);
+        let (a, i) = cached_launch_lists(root).unwrap();
+        assert_eq!(a.len(), 1);
+        assert_eq!(a[0].id, "org.bolli.youtube");
+        assert_eq!(i.len(), 1);
+        assert_eq!(i[0].id, "com.webos.app.hdmi1");
+        // Empty or invalid replies must not wipe a valid cache.
+        save_launch_cache(root, br#"{"launchPoints":[]}"#, b"not json");
+        let (a, i) = cached_launch_lists(root).unwrap();
+        assert_eq!((a.len(), i.len()), (1, 1));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -521,6 +521,33 @@ fn lines(titles: &[Title], by_name: bool, layout: Layout) -> Vec<Line> {
                 out.push(Line::new(Some((*label).to_string()), shelf, false));
             }
         }
+        if layout == Layout::LampaFavorites {
+            let mut custom_counts: HashMap<&str, usize> = HashMap::new();
+            for t in titles {
+                for g in &t.genres {
+                    if g == "История"
+                        || g == "history"
+                        || crate::lampa::FAVORITE_CATEGORIES.iter().any(|(_, label)| label == g)
+                    {
+                        continue;
+                    }
+                    *custom_counts.entry(g.as_str()).or_default() += 1;
+                }
+            }
+            let mut custom: Vec<(&str, usize)> = custom_counts.into_iter().collect();
+            custom.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+            for (label, _) in custom {
+                let mut shelf: Vec<usize> = newest
+                    .iter()
+                    .copied()
+                    .filter(|&i| titles[i].genres.iter().any(|g| g == label))
+                    .collect();
+                shelf.truncate(ROW_MAX);
+                if !shelf.is_empty() {
+                    out.push(Line::new(Some(label.to_string()), shelf, false));
+                }
+            }
+        }
         let mut top = 0.0;
         for l in &mut out {
             l.top = top;
@@ -1105,6 +1132,23 @@ mod tests {
         assert_eq!(heads, ["Закладки", "Понравилось"]);
         assert_eq!(l[0].idx, [2, 0]);
         assert_eq!(l[1].idx, [1]);
+        assert!(l.iter().all(|row| !row.grid));
+    }
+
+    #[test]
+    fn lampa_favorites_adds_custom_folders_after_builtins_by_count() {
+        let mut a = t(1, &["Закладки", "Сериалы"], false);
+        a.added = "200".into();
+        let mut b = t(2, &["Сериалы"], false);
+        b.added = "300".into();
+        let mut c = t(3, &["Фильмы", "История"], false);
+        c.added = "400".into();
+        let d = t(4, &["history"], false);
+        let l = lines(&[a, b, c, d], true, Layout::LampaFavorites);
+        let heads: Vec<_> = l.iter().filter_map(|row| row.head.as_deref()).collect();
+        assert_eq!(heads, ["Закладки", "Сериалы", "Фильмы"]);
+        assert_eq!(l[1].idx, [1, 0]);
+        assert_eq!(l[2].idx, [2]);
         assert!(l.iter().all(|row| !row.grid));
     }
 

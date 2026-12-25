@@ -7,11 +7,74 @@ use crate::data::{write_private, Item, Kind, DIR};
 use crate::net;
 use crate::sdl::{Color, Event};
 use serde_json::{json, Value};
-use std::net::UdpSocket;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::net::{TcpStream, ToSocketAddrs, UdpSocket};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+static OFFLINE_UNTIL: AtomicU64 = AtomicU64::new(0);
+static ONLINE_UNTIL: AtomicU64 = AtomicU64::new(0);
+const OFFLINE_COOLDOWN_SECS: u64 = 45;
+const ONLINE_FRESH_SECS: u64 = 5;
+const PROBE_TIMEOUT_MS: u64 = 400;
+
+/// Clears the shared offline cooldown so the next request probes the server immediately.
+pub fn clear_offline() {
+    OFFLINE_UNTIL.store(0, Ordering::Relaxed);
+    ONLINE_UNTIL.store(0, Ordering::Relaxed);
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn tcp_addr(server: &str) -> Option<(String, u16)> {
+    let (rest, default_port) = if let Some(r) = server.strip_prefix("https://") {
+        (r, 443)
+    } else if let Some(r) = server.strip_prefix("http://") {
+        (r, 80)
+    } else {
+        return None;
+    };
+    let authority = rest.split('/').next().unwrap_or(rest).trim();
+    if authority.is_empty() {
+        return None;
+    }
+    if let Some(bracketed) = authority.strip_prefix('[') {
+        let (host, tail) = bracketed.split_once(']')?;
+        let port = tail
+            .strip_prefix(':')
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(default_port);
+        return (!host.is_empty()).then(|| (host.to_string(), port));
+    }
+    match authority.rsplit_once(':') {
+        Some((host, port_str)) if !host.is_empty() => {
+            let port = port_str.parse::<u16>().ok()?;
+            Some((host.to_string(), port))
+        }
+        _ => Some((authority.to_string(), default_port)),
+    }
+}
+
+fn probe_reachable(server: &str) -> Result<(), String> {
+    let Some((host, port)) = tcp_addr(server) else {
+        return Ok(());
+    };
+    let addrs = (host.as_str(), port)
+        .to_socket_addrs()
+        .map_err(|e| format!("offline: {e}"))?;
+    let timeout = Duration::from_millis(PROBE_TIMEOUT_MS);
+    let mut last_err = "no address".to_string();
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(_) => return Ok(()),
+            Err(e) => last_err = e.to_string(),
+        }
+    }
+    Err(format!("offline: {last_err}"))
+}
 
 /// The app that opens an item until the user picks another one in Settings.
 pub const DEFAULT_APP: &str = "com.sostk.nativejelly.nightly";
@@ -48,16 +111,36 @@ fn request_within(
     authorization: &str,
     secs: u64,
 ) -> Result<Vec<u8>, String> {
-    let r = net::send(
+    let now = unix_now();
+    if now < OFFLINE_UNTIL.load(Ordering::Relaxed) {
+        return Err("сервер офлайн (пауза)".into());
+    }
+    if now >= ONLINE_UNTIL.load(Ordering::Relaxed) {
+        if let Err(e) = probe_reachable(server) {
+            OFFLINE_UNTIL.store(now + OFFLINE_COOLDOWN_SECS, Ordering::Relaxed);
+            return Err(e);
+        }
+    }
+    match net::send(
         &format!("{server}{path}"),
         post,
         &[("Authorization", authorization.to_string())],
         secs,
-    )?;
-    if (200..300).contains(&r.status) {
-        Ok(r.body)
-    } else {
-        Err(format!("HTTP {}", r.status))
+    ) {
+        Ok(r) => {
+            ONLINE_UNTIL.store(unix_now() + ONLINE_FRESH_SECS, Ordering::Relaxed);
+            OFFLINE_UNTIL.store(0, Ordering::Relaxed);
+            if (200..300).contains(&r.status) {
+                Ok(r.body)
+            } else {
+                Err(format!("HTTP {}", r.status))
+            }
+        }
+        Err(e) => {
+            OFFLINE_UNTIL.store(unix_now() + OFFLINE_COOLDOWN_SECS, Ordering::Relaxed);
+            ONLINE_UNTIL.store(0, Ordering::Relaxed);
+            Err(e)
+        }
     }
 }
 
@@ -293,6 +376,7 @@ fn connect(
             None => "No Jellyfin server found on the network.".into(),
         }));
     };
+    clear_offline();
     let parse = |b: Vec<u8>| serde_json::from_slice::<Value>(&b).map_err(|e| failed(e.to_string()));
     let device = format!("tvlauncher-{}", crate::youtube::device_id());
     let authorization = auth(&device, None);
@@ -838,6 +922,33 @@ mod tests {
             candidates("host/jellyfin"),
             ["http://host:8096/jellyfin", "https://host/jellyfin"]
         );
+    }
+
+    #[test]
+    fn tcp_addr_parses_http_https_and_ports() {
+        assert_eq!(tcp_addr("http://127.0.0.1:8096"), Some(("127.0.0.1".into(), 8096)));
+        assert_eq!(tcp_addr("http://nas.local/jf"), Some(("nas.local".into(), 80)));
+        assert_eq!(
+            tcp_addr("https://jf.example.com/"),
+            Some(("jf.example.com".into(), 443))
+        );
+        assert_eq!(tcp_addr("https://[::1]:8920/jf"), Some(("::1".into(), 8920)));
+        assert_eq!(tcp_addr("ftp://host"), None);
+    }
+
+    #[test]
+    fn offline_server_triggers_fast_cooldown() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let server = format!("http://127.0.0.1:{port}");
+        assert!(probe_reachable(&server).is_err());
+        let first = request_within(&server, None, "/System/Info/Public", "", 2);
+        assert!(first.is_err());
+        let t0 = Instant::now();
+        let second = request_within(&server, None, "/System/Info/Public", "", 2).unwrap_err();
+        assert_eq!(second, "сервер офлайн (пауза)");
+        assert!(t0.elapsed() < Duration::from_millis(50));
     }
 
     /// Needs a server reachable over HTTPS: `JF_HTTPS=https://jellyfin.example.com cargo test --release -- --ignored probe_https`.

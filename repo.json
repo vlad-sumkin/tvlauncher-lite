@@ -9,20 +9,20 @@
     {
       "id": "io.github.vladsumkin.tvlauncher",
       "title": "TVLauncher Lite",
-      "iconUri": "https://github.com/vlad-sumkin/tvlauncher-lite/releases/download/v0.8.3/largeIcon.png",
-      "manifestUrl": "https://github.com/vlad-sumkin/tvlauncher-lite/releases/download/v0.8.3/io.github.vladsumkin.tvlauncher.manifest.json",
+      "iconUri": "https://github.com/vlad-sumkin/tvlauncher-lite/releases/download/v0.8.4/largeIcon.png",
+      "manifestUrl": "https://github.com/vlad-sumkin/tvlauncher-lite/releases/download/v0.8.4/io.github.vladsumkin.tvlauncher.manifest.json",
       "manifest": {
         "id": "io.github.vladsumkin.tvlauncher",
-        "version": "0.8.3",
+        "version": "0.8.4",
         "type": "web",
         "title": "TVLauncher Lite",
         "appDescription": "Лёгкий русскоязычный Android TV-лаунчер для LG webOS (Jellyfin, Bolli YouTube, Lampa Избранное).",
-        "iconUri": "https://github.com/vlad-sumkin/tvlauncher-lite/releases/download/v0.8.3/largeIcon.png",
+        "iconUri": "https://github.com/vlad-sumkin/tvlauncher-lite/releases/download/v0.8.4/largeIcon.png",
         "sourceUrl": "https://github.com/vlad-sumkin/tvlauncher-lite",
         "rootRequired": true,
-        "ipkUrl": "https://github.com/vlad-sumkin/tvlauncher-lite/releases/download/v0.8.3/io.github.vladsumkin.tvlauncher_0.8.3_arm.ipk",
+        "ipkUrl": "https://github.com/vlad-sumkin/tvlauncher-lite/releases/download/v0.8.4/io.github.vladsumkin.tvlauncher_0.8.4_arm.ipk",
         "ipkHash": {
-          "sha256": "327ce36674a78572873303d66171b97446f95379cf928edb4019e473fb5379ee"
+          "sha256": "3781f36afe31856ef523ac686cbfceb4069cbf8d7e537e2a69ecbbe511ee6cba"
         }
       },
       "shortDescription": "Лёгкий русскоязычный лаунчер (Jellyfin, YouTube, Lampa Избранное)",
